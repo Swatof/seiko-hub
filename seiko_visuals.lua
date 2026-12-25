@@ -1,7 +1,7 @@
 -- LocalScript (Executor) - Seiko Hub UI + Movement + Cosmetics + Community + Troll
 
 -- Свой GitHub: загрузи туда файлы из папки проекта (logo.jpg, capes/, items/, avatars/, backgrounds/, leaf.png).
-local SEIKO_BASE = "https://raw.githubusercontent.com/USER/REPO/main/"
+local SEIKO_BASE = "https://raw.githubusercontent.com/Swatof/seiko-hub/main/"
 
 -- ================= СЕТЬ: Global Chat и хаб юзеров (Wispbyte) =================
 local WC_NET = {

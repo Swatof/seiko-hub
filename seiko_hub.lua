@@ -8,9 +8,9 @@
 ------------------------------------------------------------------
 local CONFIG = {
     -- ЗАМЕНИ: USER = твой ник на GitHub, REPO = имя репозитория. Косая черта в конце обязательна.
-    AssetBase  = "https://raw.githubusercontent.com/USER/REPO/main/",
+    AssetBase  = "https://raw.githubusercontent.com/Swatof/seiko-hub/main/",
     -- Скрипты лежат в том же репозитории. Полная ссылка (https://...) тоже подходит.
-    ScriptBase = "https://raw.githubusercontent.com/USER/REPO/main/",
+    ScriptBase = "https://raw.githubusercontent.com/Swatof/seiko-hub/main/",
     Assets = {
         Logo      = "logo.jpg",
         Wallpaper = "wallpaper.png",
