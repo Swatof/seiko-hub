@@ -4193,6 +4193,8 @@ local function updateESP(model, d)
     if not WC_PROJ.place(d.pn, center + right * ((rMin + rMax) / 2) + up * ((uMin + uMax) / 2), W, H, boxCX / W, boxCY / H) then
         hideESP(d); return
     end
+    -- WC_PROJ.place включает панель: при 3D ESP боксы, ник и HP не показываем
+    d.pn.sg.Enabled = espEnabled and not esp3DEnabled
 
     local bx = (W - bw) / 2
     d.box.Position = UDim2.fromOffset(bx, ESP_TOP)
@@ -4234,7 +4236,6 @@ RunService:BindToRenderStep(ESP_BIND, Enum.RenderPriority.Last.Value, function()
         elseif hideAll then
             hideESP(d)
         else
-            d.pn.sg.Enabled = espEnabled and not esp3DEnabled
             updateESP(model, d)
         end
     end
