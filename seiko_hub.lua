@@ -35,12 +35,12 @@ local CONFIG = {
         },
         {
             Name = "Seiko Hub + Blockcraft", Places = { 136169205786617 },
-            Script = "",
+            Script = "seiko_blockcraft.lua",
             Image = "blockcraft.png",
         },
         {
             Name = "Seiko Hub + Carry People Sim 3", Places = { 7267631004 },
-            Script = "",
+            Script = "seiko_carry.lua",
             Image = "carrypeoplesimulator3.png",
         },
     },
