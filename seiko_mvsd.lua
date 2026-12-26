@@ -38,8 +38,6 @@ local Lighting = game:GetService("Lighting")
 local Stats = game:GetService("Stats")
 local StarterGui = game:GetService("StarterGui")
 local SoundService = game:GetService("SoundService")
-local CollectionService = game:GetService("CollectionService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CoreGui = game:GetService("CoreGui")
 local ContentProvider = game:GetService("ContentProvider")
 
@@ -181,7 +179,6 @@ local State = {
     MvsdJump = false, MvsdJumpVal = 50, MvsdFov = 70, MvsdBhop = false, MvsdAntiStun = false,
     MvsdRequireMatch = false,
 }
-local MvsdCleanup = nil
 -- ================= НАСТРОЙКИ И КОНФИГИ =================
 -- settings.json — глобальные настройки (клавиша меню, автозагрузка);
 -- configs/<имя>.json — снимки State (визуалы, движение, косметика, ESP).
@@ -3425,8 +3422,7 @@ local SettingsTab = new("Frame", {Name = "SettingsTab", Size = UDim2.fromScale(1
 local InfoTab = new("Frame", {Name = "InfoTab", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = Pages})
 
 local PageFrames = {Visuals = VisualsTab, ESP = ESPTab, Movement = MovementTab, Cosmetics = CosmeticsTab, Community = CommunityTab, Troll = TrollTab, Background = BackgroundTab, Settings = SettingsTab, Info = InfoTab}
-local GameTab = new("Frame", {Name = "GameTab", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = Pages})
-PageFrames.Game = GameTab
+PageFrames.Game = new("Frame", {Name = "GameTab", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = Pages})
 local VisualsScroll = makeScrollPage(VisualsTab)
 
 local KNOB = 24
@@ -7716,7 +7712,10 @@ for id, t in pairs(TabButtons) do
 end
 
 -- ================= ВКЛАДКА ИГРА: MVSD =================
-do
+do (function()
+    local GameTab = PageFrames.Game
+    local CollectionService = game:GetService("CollectionService")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
     local M = {
         hitboxColor = Color3.fromRGB(255, 45, 55),
         emoteKey = Enum.KeyCode.X,
@@ -8757,7 +8756,7 @@ do
         end)
     end)
 
-    MvsdCleanup = function()
+    WC_CFG.mvsdCleanup = function()
         State.MvsdEsp = false
         State.MvsdHitbox = false
         State.MvsdLoopKnife = false
@@ -8775,7 +8774,7 @@ do
         if hum then pcall(function() hum.WalkSpeed = 16; hum.JumpPower = 50 end) end
         if camera then pcall(function() camera.FieldOfView = 70 end) end
     end
-end
+end)() end
 
 switchTab("Game")
 
@@ -8942,7 +8941,7 @@ local function Unload()
     pcall(Features.stopStrafe)
     pcall(Features.stopFly)
     pcall(Features.applyCoreHud, false)
-    if MvsdCleanup then pcall(MvsdCleanup) end
+    if WC_CFG.mvsdCleanup then pcall(WC_CFG.mvsdCleanup) end
 
     ScriptUnloaded = true
     for k in pairs(State.Cos) do State.Cos[k] = nil end
