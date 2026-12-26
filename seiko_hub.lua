@@ -771,7 +771,7 @@ local function buildGames(content)
         ScrollBarImageColor3 = Color3.new(1, 1, 1), ScrollBarImageTransparency = 0.6,
     }, {
         new("UIGridLayout", {
-            CellSize = UDim2.new(1 / 3, -12, 0, 190), CellPadding = UDim2.new(0, 12, 0, 12),
+            CellSize = UDim2.new(1 / 3, -12, 0, 236), CellPadding = UDim2.new(0, 12, 0, 12),
             SortOrder = Enum.SortOrder.LayoutOrder,
         }),
         new("UIPadding", { PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 2), PaddingLeft = UDim.new(0, 2) }),
@@ -797,9 +797,9 @@ local function buildGames(content)
         if here then cs.Color = C.accent end
         local sc = new("UIScale", { Parent = card })
 
-        -- Обложка
+        -- Обложка (16:9, чтобы картинки не обрезались сверху и снизу)
         local cover = new("Frame", {
-            Parent = card, Position = UDim2.new(0, 8, 0, 8), Size = UDim2.new(1, -16, 0, 96),
+            Parent = card, Position = UDim2.new(0, 8, 0, 8), Size = UDim2.new(1, -16, 0, 142),
             BackgroundColor3 = Color3.new(1, 1, 1),
         }, {
             corner(UDim.new(0, 12)),
@@ -828,7 +828,7 @@ local function buildGames(content)
                 FontFace = FONT_CLOCK, Size = UDim2.fromScale(1, 1), TextTransparency = 0.1 })
         end
 
-        text(card, { Text = info.Name, TextSize = 16, Position = UDim2.new(0, 16, 0, 110), Size = UDim2.new(1, -32, 0, 24) })
+        text(card, { Text = info.Name, TextSize = 16, Position = UDim2.new(0, 16, 0, 158), Size = UDim2.new(1, -32, 0, 24) })
         local status, statusCol
         if not ready then status, statusCol = "Скоро", C.sub
         else status, statusCol = "Бесплатно", C.ok end
