@@ -8017,11 +8017,7 @@ do (function()
         if not e then return end
         if e.highlight then pcall(function() e.highlight:Destroy() end) end
         if e.billboard then pcall(function() e.billboard:Destroy() end) end
-        if e.tracer then
-            pcall(function()
-                if e.tracerIsGui then e.tracer:Destroy() else e.tracer:Remove() end
-            end)
-        end
+        if e.tracer then pcall(function() e.tracer:Destroy() end) end
         M.espEntries[plr] = nil
     end
 
@@ -8032,10 +8028,12 @@ do (function()
 
     local function ensureMvsdTracerGui()
         if M.tracerFallbackGui and M.tracerFallbackGui.Parent then return M.tracerFallbackGui end
-        M.tracerFallbackGui = new("ScreenGui", {
+        local g = new("ScreenGui", {
             Name = "SeikoMvsdTracers", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 995, Parent = parentGui,
         })
-        return M.tracerFallbackGui
+        pcall(function() g.ScreenInsets = Enum.ScreenInsets.None end)
+        M.tracerFallbackGui = g
+        return g
     end
 
     local function buildMvsdEspFor(plr, char)
@@ -8062,28 +8060,16 @@ do (function()
             Parent = bb,
         })
 
-        local tr, trGui = nil, false
-        local okDraw, line = pcall(function()
-            local l = Drawing.new("Line")
-            l.Visible = false
-            l.Thickness = 1.6
-            l.Transparency = 0.85
-            return l
-        end)
-        if okDraw and line then
-            tr = line
-        else
-            trGui = true
-            local g = ensureMvsdTracerGui()
-            tr = new("Frame", {
-                AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, BackgroundColor3 = MVSD_ESP_ENEMY_OUTLINE,
-                BackgroundTransparency = 0.15, Visible = false, Parent = g,
-            })
-        end
+        -- Нативные GUI-линии вместо Drawing.new("Line"), чтобы исключить краши D3D-оверлея экзекьютора
+        local g = ensureMvsdTracerGui()
+        local tr = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, BackgroundColor3 = MVSD_ESP_ENEMY_OUTLINE,
+            BackgroundTransparency = 0.15, Visible = false, Parent = g,
+        })
 
         M.espEntries[plr] = {
             character = char, hrp = hrp, highlight = hl, billboard = bb, label = lbl,
-            tracer = tr, tracerIsGui = trGui,
+            tracer = tr,
         }
     end
 
@@ -8587,31 +8573,24 @@ do (function()
                     e.billboard.Enabled = true
                     if State.MvsdEspTracers then
                         local sp, on = camera:WorldToViewportPoint(hrp.Position)
-                        if on and sp.Z > 0 and d <= 300 then
+                        if on and sp.Z > 0 and d <= 300 and e.tracer and e.tracer.Parent then
                             local toPt = Vector2.new(sp.X, sp.Y)
-                            if e.tracerIsGui then
-                                local diff = toPt - fromPt
-                                e.tracer.Position = UDim2.fromOffset((fromPt.X + toPt.X) * 0.5, (fromPt.Y + toPt.Y) * 0.5)
-                                e.tracer.Size = UDim2.fromOffset(diff.Magnitude, 1.5)
-                                e.tracer.Rotation = math.deg(math.atan2(diff.Y, diff.X))
-                                e.tracer.BackgroundColor3 = outCol
-                                e.tracer.Visible = true
-                            else
-                                e.tracer.From = fromPt
-                                e.tracer.To = toPt
-                                e.tracer.Color = outCol
-                                e.tracer.Visible = true
-                            end
-                        else
+                            local diff = toPt - fromPt
+                            e.tracer.Position = UDim2.fromOffset((fromPt.X + toPt.X) * 0.5, (fromPt.Y + toPt.Y) * 0.5)
+                            e.tracer.Size = UDim2.fromOffset(diff.Magnitude, 1.5)
+                            e.tracer.Rotation = math.deg(math.atan2(diff.Y, diff.X))
+                            e.tracer.BackgroundColor3 = outCol
+                            e.tracer.Visible = true
+                        elseif e.tracer then
                             e.tracer.Visible = false
                         end
-                    else
+                    elseif e.tracer then
                         e.tracer.Visible = false
                     end
                 else
                     e.highlight.Enabled = false
                     e.billboard.Enabled = false
-                    e.tracer.Visible = false
+                    if e.tracer then e.tracer.Visible = false end
                 end
             end
         end
