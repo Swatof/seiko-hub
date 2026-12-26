@@ -179,17 +179,24 @@ local State = {
     MvsdSpeed = false, MvsdSpeedVal = 16, MvsdSpeedMode = "Normal",
     MvsdJump = false, MvsdJumpVal = 50, MvsdFov = 70, MvsdBhop = false, MvsdAntiStun = false,
     MvsdRequireMatch = false,
+    MvsdHitboxColor = Color3.fromRGB(255, 45, 55), MvsdEmoteKey = "X", MvsdEmote = "--",
 }
 -- ================= НАСТРОЙКИ И КОНФИГИ =================
 -- settings.json — глобальные настройки (клавиша меню, автозагрузка);
 -- configs/<имя>.json — снимки State (визуалы, движение, косметика, ESP).
 local WC_CFG = {
     cards = {},
+    binds = {},
+    bindIds = {},
     dir = "SeikoHubAssets/configs",
     settingsFile = "SeikoHubAssets/settings.json",
-    settings = {menuKey = "RightShift", autoload = ""},
+    settings = {menuKey = "RightShift", autoload = "", binds = {}},
     capturing = false,
+    activeBind = nil,
     autoloaded = false,
+    activeConfig = nil,
+    saveScheduled = false,
+    syncers = {},
 }
 do (function()
     local Http = game:GetService("HttpService")
@@ -233,6 +240,11 @@ do (function()
                     if k == "Cos" then
                         for kk in pairs(cur) do cur[kk] = nil end
                         for kk, vv in pairs(v) do if vv == true then cur[kk] = true end end
+                    elseif k == "binds" then
+                        for kk in pairs(cur) do cur[kk] = nil end
+                        for kk, vv in pairs(v) do
+                            if type(kk) == "string" and type(vv) == "string" and vv ~= "" then cur[kk] = vv end
+                        end
                     else
                         merge(cur, v)
                     end
@@ -290,7 +302,7 @@ do (function()
         if name == "" then return false, "пустое имя" end
         if not canFile then return false, "экзекьютор не умеет сохранять файлы" end
         ensureDir()
-        local data = {version = 1, state = enc(State, true), esp = {color = enc(currentESPColor)}}
+        local data = {version = 1, state = enc(State, true), esp = {color = enc(currentESPColor)}, binds = enc(WC_CFG.settings.binds)}
         local ok, err = pcall(function() writefile(path(name), Http:JSONEncode(data)) end)
         if not ok then return false, tostring(err) end
         return true, name
@@ -307,6 +319,63 @@ do (function()
         if type(delfile) ~= "function" then return false end
         return (pcall(delfile, path(name)))
     end
+    local SHORT_KEY = {
+        LeftShift = "LShift", RightShift = "RShift",
+        LeftControl = "LCtrl", RightControl = "RCtrl",
+        LeftAlt = "LAlt", RightAlt = "RAlt",
+        Backspace = "Back", Delete = "Del", Insert = "Ins",
+        PageUp = "PgUp", PageDown = "PgDn", CapsLock = "Caps",
+        MouseButton3 = "MB3", Return = "Enter", Space = "Space",
+    }
+    function WC_CFG.shortKey(k)
+        if not k or k == "" then return "Бинд" end
+        local kp = k:match("^Keypad(.+)$")
+        if kp then return "Num" .. kp end
+        return SHORT_KEY[k] or k
+    end
+    function WC_CFG.inputKeyName(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton3 then
+            return "MouseButton3"
+        elseif input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
+            return input.KeyCode.Name
+        end
+        return nil
+    end
+    function WC_CFG.makeBindId(prefix, raw)
+        local base = tostring(prefix or "fn") .. ":" .. tostring(raw or "item")
+        local n = (WC_CFG.bindIds[base] or 0) + 1
+        WC_CFG.bindIds[base] = n
+        return (n == 1) and base or (base .. "#" .. n)
+    end
+    function WC_CFG.refreshBindLabels()
+        for _, b in ipairs(WC_CFG.binds) do
+            if b.refresh then pcall(b.refresh) end
+        end
+        if WC_CFG.onBindsChanged then pcall(WC_CFG.onBindsChanged) end
+    end
+    function WC_CFG.addSyncer(fn)
+        if type(fn) == "function" then table.insert(WC_CFG.syncers, fn) end
+    end
+    function WC_CFG.markDirty()
+        local name = WC_CFG.activeConfig
+        if not name or name == "" then return end
+        if WC_CFG.saveScheduled then return end
+        WC_CFG.saveScheduled = true
+        task.delay(0.6, function()
+            WC_CFG.saveScheduled = false
+            if WC_CFG.activeConfig and WC_CFG.canFile then
+                pcall(WC_CFG.save, WC_CFG.activeConfig)
+            end
+        end)
+    end
+    function WC_CFG.clearAllBinds()
+        WC_CFG.activeBind = nil
+        WC_CFG.capturing = false
+        table.clear(WC_CFG.settings.binds)
+        WC_CFG.saveSettings()
+        WC_CFG.refreshBindLabels()
+        WC_CFG.markDirty()
+    end
     function WC_CFG.applyToState(d)
         if type(d.state) == "table" then
             d.state.AspectComp = nil   -- смысл поправки менялся в 2.7.x — не тянем старые значения
@@ -316,6 +385,16 @@ do (function()
             local c = dec(d.esp.color)
             if typeof(c) == "Color3" then currentESPColor = c end
         end
+        if type(d.binds) == "table" and type(WC_CFG.settings.binds) == "table" then
+            table.clear(WC_CFG.settings.binds)
+            for kk, vv in pairs(d.binds) do
+                if type(kk) == "string" and type(vv) == "string" and vv ~= "" then
+                    WC_CFG.settings.binds[kk] = vv
+                end
+            end
+            WC_CFG.saveSettings()
+            WC_CFG.refreshBindLabels()
+        end
     end
 
     -- старт: настройки + автозагрузка конфига (до постройки интерфейса —
@@ -323,6 +402,7 @@ do (function()
     WC_CFG.loadSettings()
     local auto = WC_CFG.settings.autoload
     if auto ~= "" then
+        WC_CFG.activeConfig = auto
         local d = WC_CFG.read(auto)
         if d then
             WC_CFG.applyToState(d)
@@ -3388,6 +3468,96 @@ local function glassButton(parent, text, props, o)
     return b, l
 end
 
+function WC_CFG.attachBind(parent, id, labelText, props, fireFn)
+    local z = (props and props.ZIndex) or 5
+    local b = new("TextButton", {
+        Text = "", AutoButtonColor = false, ZIndex = z,
+        BackgroundColor3 = Glass.White, BackgroundTransparency = 0.94, BorderSizePixel = 0,
+        Parent = parent,
+    })
+    if props then
+        for k, v in pairs(props) do
+            if k ~= "ZIndex" then b[k] = v end
+        end
+    end
+    corner(b, "full")
+    local st = new("UIStroke", {Color = Glass.White, Thickness = 1, Transparency = 0.85, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = b})
+    local l = new("TextLabel", {
+        Size = UDim2.new(1, -8, 1, 0), Position = UDim2.fromOffset(4, 0), BackgroundTransparency = 1,
+        Text = "Бинд", FontFace = F.Semi, TextSize = 11, TextColor3 = Glass.TextMute,
+        TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = z + 1, Parent = b,
+    })
+    local entry = {id = id, title = tostring(labelText or id), fire = fireFn}
+    local function paint()
+        if WC_CFG.activeBind == entry then
+            l.Text = "..."
+            l.TextColor3 = Color3.fromRGB(255, 210, 120)
+            b.BackgroundColor3 = Color3.fromRGB(255, 185, 90)
+            b.BackgroundTransparency = 0.78
+            st.Color = Color3.fromRGB(255, 200, 110)
+            st.Transparency = 0.35
+        else
+            local kn = WC_CFG.settings.binds[id]
+            if kn and kn ~= "" then
+                l.Text = WC_CFG.shortKey(kn)
+                l.TextColor3 = Glass.Text
+                b.BackgroundColor3 = Glass.Accent or Glass.White
+                b.BackgroundTransparency = 0.78
+                st.Color = Glass.White
+                st.Transparency = 0.55
+            else
+                l.Text = "Бинд"
+                l.TextColor3 = Glass.TextMute
+                b.BackgroundColor3 = Glass.White
+                b.BackgroundTransparency = 0.94
+                st.Color = Glass.White
+                st.Transparency = 0.85
+            end
+        end
+    end
+    entry.refresh = paint
+    local replaced = false
+    for i, existing in ipairs(WC_CFG.binds) do
+        if existing.id == id then WC_CFG.binds[i] = entry; replaced = true; break end
+    end
+    if not replaced then table.insert(WC_CFG.binds, entry) end
+    b.MouseEnter:Connect(function()
+        if WC_CFG.activeBind ~= entry then tw(b, 0.15, {BackgroundTransparency = 0.72}) end
+    end)
+    b.MouseLeave:Connect(function()
+        if WC_CFG.activeBind ~= entry then paint() end
+    end)
+    b.MouseButton1Click:Connect(guarded(function()
+        if WC_CFG.capturing and WC_CFG.activeBind == nil then return end
+        if WC_CFG.activeBind == entry then
+            WC_CFG.activeBind = nil
+            WC_CFG.capturing = false
+            paint()
+            return
+        end
+        WC_CFG.activeBind = entry
+        WC_CFG.capturing = true
+        WC_CFG.refreshBindLabels()
+    end))
+    b.MouseButton2Click:Connect(guarded(function()
+        if WC_CFG.activeBind == entry then
+            WC_CFG.activeBind = nil
+            WC_CFG.capturing = false
+            paint()
+            return
+        end
+        if WC_CFG.settings.binds[id] then
+            WC_CFG.settings.binds[id] = nil
+            WC_CFG.saveSettings()
+            paint()
+            WC_CFG.markDirty()
+            notify("Бинд снят", entry.title)
+        end
+    end))
+    paint()
+    return b, l
+end
+
 local CloseButton = glassButton(ContentFrame, "×", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 10), Size = UDim2.fromOffset(34, 34)},
     {radius = "full", transparency = 0.9, textSize = 20})
 local UnloadButton = glassButton(ContentFrame, "Выгрузить", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -44, 0, 10), Size = UDim2.fromOffset(104, 34)},
@@ -3467,6 +3637,7 @@ local function makeSwitch(parent, init, onChange, pos, anchor)
                 local ok, err = pcall(self.onChange, v)
                 if not ok then warn("[seiko] toggle error: " .. tostring(err)) end
             end
+            WC_CFG.markDirty()
         end
     end
     function self.toggle() self.set(not self.state) end
@@ -3476,14 +3647,15 @@ local function makeSwitch(parent, init, onChange, pos, anchor)
     return self
 end
 
-local function rowLabel(parent, text, h)
+local function rowLabel(parent, text, h, rightPad)
     return new("TextLabel", {
         Text = text, FontFace = F.Medium, TextSize = 13, TextColor3 = Glass.TextDim, BackgroundTransparency = 1,
-        Size = UDim2.new(1, -80, 0, h or 16), TextXAlignment = Enum.TextXAlignment.Left, Parent = parent,
+        Size = UDim2.new(1, -(rightPad or 80), 0, h or 16), TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd, Parent = parent,
     })
 end
 
-local function makeSlider(parent, label, minV, maxV, initV, cb, decimals)
+local function makeSlider(parent, label, minV, maxV, initV, cb, decimals, stateKey)
     decimals = decimals or (((maxV - minV) >= 10) and 0 or 2)
     local fmt = "%." .. decimals .. "f"
     local f = new("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Parent = parent})
@@ -3508,13 +3680,16 @@ local function makeSlider(parent, label, minV, maxV, initV, cb, decimals)
     local hit = new("TextButton", {Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(-8, 18), Size = UDim2.new(1, 16, 0, 28), ZIndex = 5, Parent = f})
 
     local dragging = false
-    local function upd(x)
-        local r = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
-        local v = minV + (maxV - minV) * r
+    local function setValue(v, silent)
+        local r = math.clamp((v - minV) / (maxV - minV), 0, 1)
         fill.Size = UDim2.new(r, 0, 1, 0)
         knob.Position = UDim2.new(r, 0, 0.5, 0)
         valPill.Text = string.format(fmt, v)
-        cb(v)
+        if not silent then cb(v); WC_CFG.markDirty() end
+    end
+    local function upd(x)
+        local r = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+        setValue(minV + (maxV - minV) * r, false)
     end
     hit.InputBegan:Connect(function(i)
         if isPress(i) then
@@ -3532,18 +3707,39 @@ local function makeSlider(parent, label, minV, maxV, initV, cb, decimals)
             tw(knob, 0.35, {Size = UDim2.fromOffset(22, 22)}, Enum.EasingStyle.Back)
         end
     end)
+    if stateKey then
+        WC_CFG.addSyncer(function()
+            local v = tonumber(State[stateKey])
+            if v then
+                v = math.clamp(v, minV, maxV)
+                setValue(v, true)
+                cb(v)
+            end
+        end)
+    end
     return f
 end
 
-local function makeToggle(parent, label, init, cb)
+local function makeToggle(parent, label, init, cb, stateKey)
     local f = new("Frame", {Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Parent = parent})
-    rowLabel(f, label, 32)
-    return makeSwitch(f, init, cb, UDim2.new(1, 0, 0.5, 0))
+    rowLabel(f, label, 32, 114)
+    local sw = makeSwitch(f, init, cb, UDim2.new(1, 0, 0.5, 0))
+    WC_CFG.attachBind(f, WC_CFG.makeBindId("tog", label), label, {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -58, 0.5, 0), Size = UDim2.fromOffset(50, 22), ZIndex = 4,
+    }, function() sw.toggle() end)
+    if stateKey then
+        WC_CFG.addSyncer(function()
+            local v = State[stateKey] == true
+            sw.set(v, true)
+            if cb then pcall(cb, v) end
+        end)
+    end
+    return sw
 end
 
-local function makeSegmented(parent, label, opts, init, cb)
+local function makeSegmented(parent, label, opts, init, cb, stateKey)
     local f = new("Frame", {Size = UDim2.new(1, 0, 0, 60), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Parent = parent})
-    rowLabel(f, label)
+    rowLabel(f, label, 16, 72)
     local bar = new("Frame", {Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 0, 36), Parent = f})
     liquid(bar, {radius = "full", transparency = 0.93, glint = false, sheen = false})
     local n = #opts
@@ -3553,6 +3749,31 @@ local function makeSegmented(parent, label, opts, init, cb)
     })
     liquid(pill, {radius = "full", transparency = 0.8, sheenAmount = 0.14})
     local btns = {}
+    local function paintIndex(i)
+        for j, bb in ipairs(btns) do
+            bb.TextColor3 = (j == i) and Glass.Text or Glass.TextDim
+        end
+    end
+    local function showIndex(i, instant)
+        idx = i
+        if instant then
+            pill.Position = UDim2.new((i - 0.5) / n, 0, 0.5, 0)
+            pill.Size = UDim2.new(1 / n, -6, 1, -6)
+            paintIndex(i)
+        else
+            tw(pill, 0.45, {Position = UDim2.new((i - 0.5) / n, 0, 0.5, 0)}, Enum.EasingStyle.Back)
+            tw(pill, 0.15, {Size = UDim2.new(1 / n, 10, 1, -3)}).Completed:Connect(function()
+                tw(pill, 0.3, {Size = UDim2.new(1 / n, -6, 1, -6)}, Enum.EasingStyle.Back)
+            end)
+            for j, bb in ipairs(btns) do tw(bb, 0.2, {TextColor3 = (j == i) and Glass.Text or Glass.TextDim}) end
+        end
+    end
+    local function choose(i)
+        if i == idx then return end
+        showIndex(i, false)
+        cb(opts[i], i)
+        WC_CFG.markDirty()
+    end
     for i, o in ipairs(opts) do
         local b = new("TextButton", {
             Text = o, FontFace = F.Semi, TextSize = 12, TextColor3 = (i == idx) and Glass.Text or Glass.TextDim,
@@ -3560,23 +3781,28 @@ local function makeSegmented(parent, label, opts, init, cb)
             Position = UDim2.new((i - 1) / n, 0, 0, 0), ZIndex = 3, Parent = bar,
         })
         btns[i] = b
-        b.MouseButton1Click:Connect(guarded(function()
-            if i == idx then return end
-            idx = i
-            tw(pill, 0.45, {Position = UDim2.new((i - 0.5) / n, 0, 0.5, 0)}, Enum.EasingStyle.Back)
-            tw(pill, 0.15, {Size = UDim2.new(1 / n, 10, 1, -3)}).Completed:Connect(function()
-                tw(pill, 0.3, {Size = UDim2.new(1 / n, -6, 1, -6)}, Enum.EasingStyle.Back)
-            end)
-            for j, bb in ipairs(btns) do tw(bb, 0.2, {TextColor3 = (j == i) and Glass.Text or Glass.TextDim}) end
-            cb(o, i)
-        end))
+        b.MouseButton1Click:Connect(guarded(function() choose(i) end))
+    end
+    WC_CFG.attachBind(f, WC_CFG.makeBindId("seg", label), label, {
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, -4), Size = UDim2.fromOffset(54, 20), ZIndex = 4,
+    }, function()
+        if n > 1 then choose(idx % n + 1) end
+    end)
+    if stateKey then
+        WC_CFG.addSyncer(function()
+            local i = table.find(opts, State[stateKey])
+            if i then
+                if i ~= idx then showIndex(i, true) end
+                cb(opts[i], i)
+            end
+        end)
     end
     return f
 end
 
-local function makeCycler(parent, label, opts, init, cb)
+local function makeCycler(parent, label, opts, init, cb, stateKey)
     local f = new("Frame", {Size = UDim2.new(1, 0, 0, 60), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Parent = parent})
-    rowLabel(f, label)
+    rowLabel(f, label, 16, 126)
     local idx = table.find(opts, init) or 1
     local counter = new("TextLabel", {
         Text = idx .. "/" .. #opts, FontFace = F.Medium, TextSize = 12, TextColor3 = Glass.TextMute,
@@ -3610,12 +3836,30 @@ local function makeCycler(parent, label, opts, init, cb)
         idx = i; show(dir)
         if not silent then cb(opts[idx], idx) end
     end
-    prev.MouseButton1Click:Connect(guarded(function() idx = (idx - 2) % #opts + 1; show(-1); cb(opts[idx], idx) end))
-    nxt.MouseButton1Click:Connect(guarded(function() idx = idx % #opts + 1; show(1); cb(opts[idx], idx) end))
+    local function advance()
+        idx = idx % #opts + 1
+        show(1)
+        cb(opts[idx], idx)
+        WC_CFG.markDirty()
+    end
+    prev.MouseButton1Click:Connect(guarded(function() idx = (idx - 2) % #opts + 1; show(-1); cb(opts[idx], idx); WC_CFG.markDirty() end))
+    nxt.MouseButton1Click:Connect(guarded(advance))
+    WC_CFG.attachBind(f, WC_CFG.makeBindId("cyc", label), label, {
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -66, 0, -4), Size = UDim2.fromOffset(52, 20), ZIndex = 4,
+    }, advance)
+    if stateKey then
+        WC_CFG.addSyncer(function()
+            local i = table.find(opts, State[stateKey])
+            if i then
+                if i ~= idx then self.set(i, true) end
+                cb(opts[i], i)
+            end
+        end)
+    end
     return self
 end
 
-local function makeInput(parent, label, placeholder, init, cb)
+local function makeInput(parent, label, placeholder, init, cb, stateKey)
     local f = new("Frame", {Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Parent = parent})
     rowLabel(f, label)
     local box = new("TextBox", {
@@ -3637,7 +3881,14 @@ local function makeInput(parent, label, placeholder, init, cb)
     box.FocusLost:Connect(function()
         tw(st, 0.2, {Thickness = 1.2})
         cb(box.Text)
+        WC_CFG.markDirty()
     end)
+    if stateKey then
+        WC_CFG.addSyncer(function()
+            local v = State[stateKey]
+            if v ~= nil then box.Text = tostring(v) end
+        end)
+    end
     return box
 end
 
@@ -3657,15 +3908,16 @@ local function createCard(parent, o)
 
     local dot = new("Frame", {Size = UDim2.fromOffset(8, 8), Position = UDim2.new(0, 16, 0.5, -4), BackgroundColor3 = Glass.TextMute, BorderSizePixel = 0, ZIndex = 2, Parent = card})
     corner(dot, "full")
+    local rightPad = o.settings and 172 or 132
     new("TextLabel", {
         Text = o.title, FontFace = F.Semi, TextSize = 15, TextColor3 = Glass.Text, BackgroundTransparency = 1,
         TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(34, o.desc and 11 or 0),
-        Size = UDim2.new(1, -160, o.desc and 0 or 1, o.desc and 20 or 0), ZIndex = 2, Parent = card,
+        Size = UDim2.new(1, -rightPad, o.desc and 0 or 1, o.desc and 20 or 0), TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 2, Parent = card,
     })
     if o.desc then
         new("TextLabel", {
             Text = o.desc, FontFace = F.Regular, TextSize = 12, TextColor3 = Glass.TextDim, BackgroundTransparency = 1,
-            TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(34, 31), Size = UDim2.new(1, -160, 0, 16),
+            TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(34, 31), Size = UDim2.new(1, -rightPad, 0, 16),
             TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 2, Parent = card,
         })
     end
@@ -3681,6 +3933,10 @@ local function createCard(parent, o)
         if o.onToggle then o.onToggle(v) end
     end)
     paintActive(init)
+    WC_CFG.attachBind(card, WC_CFG.makeBindId("card", o.key or o.title), o.title, {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, o.settings and -112 or -72, 0.5, 0),
+        Size = UDim2.fromOffset(52, 24), ZIndex = 5,
+    }, guarded(function() sw.toggle() end))
 
     local chevron, panel, layout
     local expanded = false
@@ -7562,12 +7818,15 @@ do
     new("UIListLayout", {Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder, Parent = card})
 
     local head = new("Frame", {Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, LayoutOrder = nextOrder(), ZIndex = 2, Parent = card})
-    new("TextLabel", {Text = "Фон меню", FontFace = F.Bold, TextSize = 16, TextColor3 = Glass.Text, BackgroundTransparency = 1, Size = UDim2.new(1, -80, 0, 22), TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2, Parent = head})
-    new("TextLabel", {Text = "Картинка на заднем плане окна", FontFace = F.Regular, TextSize = 12, TextColor3 = Glass.TextDim, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, -80, 0, 16), TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2, Parent = head})
+    new("TextLabel", {Text = "Фон меню", FontFace = F.Bold, TextSize = 16, TextColor3 = Glass.Text, BackgroundTransparency = 1, Size = UDim2.new(1, -120, 0, 22), TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2, Parent = head})
+    new("TextLabel", {Text = "Картинка на заднем плане окна", FontFace = F.Regular, TextSize = 12, TextColor3 = Glass.TextDim, BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, -120, 0, 16), TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 2, Parent = head})
     BgUI.switch = makeSwitch(head, State.BgEnabled, function(v)
         State.BgEnabled = v
         applyBackground()
     end, UDim2.new(1, 0, 0.5, 0))
+    WC_CFG.attachBind(head, WC_CFG.makeBindId("tog", "Фон меню"), "Фон меню", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -58, 0.5, 0), Size = UDim2.fromOffset(50, 22), ZIndex = 4,
+    }, function() BgUI.switch.toggle() end)
 
     local pv = new("Frame", {Size = UDim2.new(1, 0, 0, 210), BackgroundColor3 = Glass.Bg, BorderSizePixel = 0, ClipsDescendants = true, LayoutOrder = nextOrder(), ZIndex = 2, Parent = card})
     corner(pv, 16)
@@ -7740,6 +7999,11 @@ do (function()
         nativeStatus = nil,
         tracerFallbackGui = nil,
     }
+    if typeof(State.MvsdHitboxColor) == "Color3" then M.hitboxColor = State.MvsdHitboxColor end
+    do
+        local okK, kc = pcall(function() return Enum.KeyCode[tostring(State.MvsdEmoteKey or "X")] end)
+        if okK and kc then M.emoteKey = kc end
+    end
 
     -- ---------- общие хелперы MVSD ----------
     local function getRemotes()
@@ -7975,10 +8239,13 @@ do (function()
 
     local function makeActionRow(parent, label, btnText, cb)
         local f = new("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Parent = parent})
-        rowLabel(f, label, 34)
-        local b = glassButton(f, btnText, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(104, 28), ZIndex = 3},
+        rowLabel(f, label, 34, 166)
+        local b = glassButton(f, btnText, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(100, 28), ZIndex = 3},
             {radius = "full", transparency = 0.88, textSize = 12})
         b.MouseButton1Click:Connect(guarded(cb))
+        WC_CFG.attachBind(f, WC_CFG.makeBindId("act", label), label, {
+            AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -106, 0.5, 0), Size = UDim2.fromOffset(50, 22), ZIndex = 4,
+        }, guarded(function() SFX.play("on"); cb() end))
         return b
     end
 
@@ -8004,41 +8271,41 @@ do (function()
         makeToggle(tbCard, "Triggerbot", State.MvsdTriggerbot, function(v)
             State.MvsdTriggerbot = v
             M.trigTarget = nil
-        end)
-        makeSlider(tbCard, "Trigger Delay", 0, 0.5, State.MvsdTriggerDelay, function(v) State.MvsdTriggerDelay = v end, 2)
+        end, "MvsdTriggerbot")
+        makeSlider(tbCard, "Trigger Delay", 0, 0.5, State.MvsdTriggerDelay, function(v) State.MvsdTriggerDelay = v end, 2, "MvsdTriggerDelay")
     end
 
     makeSection(pageAimbot, "SETTINGS")
     do
         local sc = makeBoxCard(pageAimbot)
-        makeSegmented(sc, "Режим наводки", {"Всегда", "ПКМ", "ЛКМ"}, State.MvsdAimMode, function(opt) State.MvsdAimMode = opt end)
-        makeSegmented(sc, "Часть тела", {"Head", "Torso", "Closest"}, State.MvsdAimPart, function(opt) State.MvsdAimPart = opt end)
-        makeToggle(sc, "Native Raycast Method", State.MvsdRaycast, function(v) State.MvsdRaycast = v end)
+        makeSegmented(sc, "Режим наводки", {"Всегда", "ПКМ", "ЛКМ"}, State.MvsdAimMode, function(opt) State.MvsdAimMode = opt end, "MvsdAimMode")
+        makeSegmented(sc, "Часть тела", {"Head", "Torso", "Closest"}, State.MvsdAimPart, function(opt) State.MvsdAimPart = opt end, "MvsdAimPart")
+        makeToggle(sc, "Native Raycast Method", State.MvsdRaycast, function(v) State.MvsdRaycast = v end, "MvsdRaycast")
         makeToggle(sc, "FOV Check", State.MvsdFovCheck, function(v)
             State.MvsdFovCheck = v
             if M.fovCircle then M.fovCircle.Visible = v and State.MvsdAimbot end
-        end)
-        makeToggle(sc, "Switch weapons", State.MvsdSwitchWeapons, function(v) State.MvsdSwitchWeapons = v end)
+        end, "MvsdFovCheck")
+        makeToggle(sc, "Switch weapons", State.MvsdSwitchWeapons, function(v) State.MvsdSwitchWeapons = v end, "MvsdSwitchWeapons")
         makeToggle(sc, "Native User Interface", State.MvsdNativeUI, function(v)
             State.MvsdNativeUI = v
             if M.nativeStatus then M.nativeStatus.Visible = v and State.MvsdAimbot end
-        end)
-        makeToggle(sc, "Aim Deviation", State.MvsdDeviation, function(v) State.MvsdDeviation = v end)
+        end, "MvsdNativeUI")
+        makeToggle(sc, "Aim Deviation", State.MvsdDeviation, function(v) State.MvsdDeviation = v end, "MvsdDeviation")
     end
 
     do
         local sl = makeBoxCard(pageAimbot, "Параметры Aimbot")
-        makeSlider(sl, "Maximum distance", 25, 1000, State.MvsdMaxDist, function(v) State.MvsdMaxDist = math.floor(v + 0.5) end, 0)
-        makeSlider(sl, "Maximum velocity", 10, 300, State.MvsdMaxVel, function(v) State.MvsdMaxVel = math.floor(v + 0.5) end, 0)
-        makeSlider(sl, "Required Visible Parts", 1, 6, State.MvsdVisParts, function(v) State.MvsdVisParts = math.floor(v + 0.5) end, 0)
-        makeSlider(sl, "Reaction Time", 0, 0.5, State.MvsdReactTime, function(v) State.MvsdReactTime = v end, 2)
-        makeSlider(sl, "Action Time", 0, 1.5, State.MvsdActionTime, function(v) State.MvsdActionTime = v end, 2)
-        makeSlider(sl, "Equip Time", 0, 1.5, State.MvsdEquipTime, function(v) State.MvsdEquipTime = v end, 2)
-        makeSlider(sl, "Base Deviation", 0, 10, State.MvsdBaseDev, function(v) State.MvsdBaseDev = v end, 2)
-        makeSlider(sl, "Distance Factor", 0, 5, State.MvsdDistFactor, function(v) State.MvsdDistFactor = v end, 2)
-        makeSlider(sl, "Velocity Factor", 0, 5, State.MvsdVelFactor, function(v) State.MvsdVelFactor = v end, 2)
-        makeSlider(sl, "Accuracy Buildup", 0, 1, State.MvsdAccBuildup, function(v) State.MvsdAccBuildup = v end, 2)
-        makeSlider(sl, "Min Deviation", 0, 5, State.MvsdMinDev, function(v) State.MvsdMinDev = v end, 2)
+        makeSlider(sl, "Maximum distance", 25, 1000, State.MvsdMaxDist, function(v) State.MvsdMaxDist = math.floor(v + 0.5) end, 0, "MvsdMaxDist")
+        makeSlider(sl, "Maximum velocity", 10, 300, State.MvsdMaxVel, function(v) State.MvsdMaxVel = math.floor(v + 0.5) end, 0, "MvsdMaxVel")
+        makeSlider(sl, "Required Visible Parts", 1, 6, State.MvsdVisParts, function(v) State.MvsdVisParts = math.floor(v + 0.5) end, 0, "MvsdVisParts")
+        makeSlider(sl, "Reaction Time", 0, 0.5, State.MvsdReactTime, function(v) State.MvsdReactTime = v end, 2, "MvsdReactTime")
+        makeSlider(sl, "Action Time", 0, 1.5, State.MvsdActionTime, function(v) State.MvsdActionTime = v end, 2, "MvsdActionTime")
+        makeSlider(sl, "Equip Time", 0, 1.5, State.MvsdEquipTime, function(v) State.MvsdEquipTime = v end, 2, "MvsdEquipTime")
+        makeSlider(sl, "Base Deviation", 0, 10, State.MvsdBaseDev, function(v) State.MvsdBaseDev = v end, 2, "MvsdBaseDev")
+        makeSlider(sl, "Distance Factor", 0, 5, State.MvsdDistFactor, function(v) State.MvsdDistFactor = v end, 2, "MvsdDistFactor")
+        makeSlider(sl, "Velocity Factor", 0, 5, State.MvsdVelFactor, function(v) State.MvsdVelFactor = v end, 2, "MvsdVelFactor")
+        makeSlider(sl, "Accuracy Buildup", 0, 1, State.MvsdAccBuildup, function(v) State.MvsdAccBuildup = v end, 2, "MvsdAccBuildup")
+        makeSlider(sl, "Min Deviation", 0, 5, State.MvsdMinDev, function(v) State.MvsdMinDev = v end, 2, "MvsdMinDev")
     end
 
     -- ===================== 2. ESP (отдельный для MVSD, не трогает основной ESP!) =====================
@@ -8139,8 +8406,8 @@ do (function()
     makeSection(pageESP, "SETTINGS")
     do
         local ec = makeBoxCard(pageESP)
-        makeToggle(ec, "Display Team", State.MvsdEspTeam, function(v) State.MvsdEspTeam = v end)
-        makeToggle(ec, "Tracers", State.MvsdEspTracers, function(v) State.MvsdEspTracers = v end)
+        makeToggle(ec, "Display Team", State.MvsdEspTeam, function(v) State.MvsdEspTeam = v end, "MvsdEspTeam")
+        makeToggle(ec, "Tracers", State.MvsdEspTracers, function(v) State.MvsdEspTracers = v end, "MvsdEspTracers")
     end
 
     -- ===================== 3. RAGE =====================
@@ -8178,21 +8445,21 @@ do (function()
                 State.MvsdLoopGun = false
                 if swLoopGun then swLoopGun.set(false, true) end
             end
-        end)
+        end, "MvsdLoopKnife")
         swLoopGun = makeToggle(lc, "[Gun] Loop Kill All", State.MvsdLoopGun, function(v)
             State.MvsdLoopGun = v
             if v and State.MvsdLoopKnife then
                 State.MvsdLoopKnife = false
                 if swLoopKnife then swLoopKnife.set(false, true) end
             end
-        end)
+        end, "MvsdLoopGun")
     end
 
     makeSection(pageRage, "MISC")
     do
         local mc = makeBoxCard(pageRage)
-        makeToggle(mc, "Auto Shoot", State.MvsdAutoShoot, function(v) State.MvsdAutoShoot = v end)
-        makeSlider(mc, "Auto Shoot Delay", 0.02, 1.0, State.MvsdShootDelay, function(v) State.MvsdShootDelay = v end, 2)
+        makeToggle(mc, "Auto Shoot", State.MvsdAutoShoot, function(v) State.MvsdAutoShoot = v end, "MvsdAutoShoot")
+        makeSlider(mc, "Auto Shoot Delay", 0.02, 1.0, State.MvsdShootDelay, function(v) State.MvsdShootDelay = v end, 2, "MvsdShootDelay")
     end
 
     -- ===================== 4. AUTO FARM =====================
@@ -8269,9 +8536,9 @@ do (function()
     makeSection(pageHitboxes, "SETTINGS")
     do
         local hc = makeBoxCard(pageHitboxes)
-        makeToggle(hc, "Show hitboxes", State.MvsdShowHitbox, function(v) State.MvsdShowHitbox = v; applyHitboxes() end)
-        makeSlider(hc, "Hitbox Size", 2, 50, State.MvsdHitboxSize, function(v) State.MvsdHitboxSize = math.floor(v + 0.5); applyHitboxes() end, 0)
-        makeSlider(hc, "Hitbox Transparency", 0, 1, State.MvsdHitboxTrans, function(v) State.MvsdHitboxTrans = v; applyHitboxes() end, 2)
+        makeToggle(hc, "Show hitboxes", State.MvsdShowHitbox, function(v) State.MvsdShowHitbox = v; applyHitboxes() end, "MvsdShowHitbox")
+        makeSlider(hc, "Hitbox Size", 2, 50, State.MvsdHitboxSize, function(v) State.MvsdHitboxSize = math.floor(v + 0.5); applyHitboxes() end, 0, "MvsdHitboxSize")
+        makeSlider(hc, "Hitbox Transparency", 0, 1, State.MvsdHitboxTrans, function(v) State.MvsdHitboxTrans = v; applyHitboxes() end, 2, "MvsdHitboxTrans")
 
         -- Палитра цвета Hitbox Color (как в основном ESP)
         local hbHue, hbSat, hbVal = M.hitboxColor:ToHSV()
@@ -8296,8 +8563,10 @@ do (function()
 
         local function syncHitboxColor()
             M.hitboxColor = Color3.fromHSV(hbHue, hbSat, hbVal)
+            State.MvsdHitboxColor = M.hitboxColor
             hbDot.BackgroundColor3 = M.hitboxColor
             applyHitboxes()
+            WC_CFG.markDirty()
         end
         local draggingHB = false
         local function fromHBPos(p)
@@ -8335,6 +8604,17 @@ do (function()
                 syncHitboxColor()
             end))
         end
+        WC_CFG.addSyncer(function()
+            local c = State.MvsdHitboxColor
+            if typeof(c) == "Color3" then
+                M.hitboxColor = c
+                hbHue, hbSat, hbVal = c:ToHSV()
+                hbDot.BackgroundColor3 = c
+                cursor.Position = UDim2.fromScale(hbHue, hbSat)
+                darkOv.BackgroundTransparency = hbVal
+                applyHitboxes()
+            end
+        end)
     end
 
     -- ===================== 6. PLAYER =====================
@@ -8394,6 +8674,13 @@ do (function()
         end
     end
     scanEmotes()
+    if type(State.MvsdEmote) == "string" and State.MvsdEmote ~= "" then
+        if State.MvsdEmote == "--" or M.emotes[State.MvsdEmote] then
+            M.selectedEmote = State.MvsdEmote
+        else
+            State.MvsdEmote = "--"
+        end
+    end
 
     local function toggleSelectedEmote()
         if M.emoteTrack then
@@ -8421,11 +8708,11 @@ do (function()
         makeToggle(cc, "Set Cooldown", State.MvsdCooldown, function(v)
             State.MvsdCooldown = v
             if v then applyToolCooldowns() end
-        end)
+        end, "MvsdCooldown")
         makeSlider(cc, "Cooldown Value", 0, 5, State.MvsdCooldownVal, function(v)
             State.MvsdCooldownVal = v
             applyToolCooldowns()
-        end, 2)
+        end, 2, "MvsdCooldownVal")
     end
 
     makeSection(pagePlayer, "SPIN")
@@ -8434,7 +8721,7 @@ do (function()
         makeToggle(sc, "Spin", State.MvsdSpin, function(v)
             State.MvsdSpin = v
             applySpin(v)
-        end)
+        end, "MvsdSpin")
         makeSlider(sc, "Spin Speed", 10, 500, State.MvsdSpinSpeed, function(v)
             State.MvsdSpinSpeed = math.floor(v + 0.5)
             local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
@@ -8442,7 +8729,7 @@ do (function()
             if bav and bav:IsA("BodyAngularVelocity") then
                 bav.AngularVelocity = Vector3.new(0, State.MvsdSpinSpeed / 10, 0)
             end
-        end, 0)
+        end, 0, "MvsdSpinSpeed")
     end
 
     makeSection(pagePlayer, "LOCAL PLAYER")
@@ -8454,23 +8741,23 @@ do (function()
                 local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
                 if hum then hum.WalkSpeed = 16 end
             end
-        end)
-        makeSlider(lc, "Speed Value", 16, 150, State.MvsdSpeedVal, function(v) State.MvsdSpeedVal = math.floor(v + 0.5) end, 0)
-        makeSegmented(lc, "Speed Mode", {"Normal", "CFrame"}, State.MvsdSpeedMode, function(opt) State.MvsdSpeedMode = opt end)
+        end, "MvsdSpeed")
+        makeSlider(lc, "Speed Value", 16, 150, State.MvsdSpeedVal, function(v) State.MvsdSpeedVal = math.floor(v + 0.5) end, 0, "MvsdSpeedVal")
+        makeSegmented(lc, "Speed Mode", {"Normal", "CFrame"}, State.MvsdSpeedMode, function(opt) State.MvsdSpeedMode = opt end, "MvsdSpeedMode")
         makeToggle(lc, "Set Jump Power", State.MvsdJump, function(v)
             State.MvsdJump = v
             if not v then
                 local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
                 if hum then hum.JumpPower = 50 end
             end
-        end)
-        makeSlider(lc, "Jump Power Value", 20, 200, State.MvsdJumpVal, function(v) State.MvsdJumpVal = math.floor(v + 0.5) end, 0)
+        end, "MvsdJump")
+        makeSlider(lc, "Jump Power Value", 20, 200, State.MvsdJumpVal, function(v) State.MvsdJumpVal = math.floor(v + 0.5) end, 0, "MvsdJumpVal")
     end
 
     makeSection(pagePlayer, "EMOTE")
     do
         local ec = makeBoxCard(pagePlayer)
-        local emCyc = makeCycler(ec, "Emote Selector", M.emoteNames, M.emoteNames[1], function(opt) M.selectedEmote = opt end)
+        local emCyc = makeCycler(ec, "Emote Selector", M.emoteNames, M.selectedEmote or M.emoteNames[1], function(opt) M.selectedEmote = opt; State.MvsdEmote = opt end, "MvsdEmote")
         makeActionRow(ec, "Список эмоций", "Обновить", function()
             scanEmotes()
             if #M.emoteNames > 1 then emCyc.set(2, true); emCyc.set(1, true) end
@@ -8482,18 +8769,32 @@ do (function()
             {radius = "full", transparency = 0.88, textSize = 12})
         kbBtn.MouseButton1Click:Connect(guarded(function()
             M.capturingEmoteKey = true
+            WC_CFG.capturing = true
             kbLbl.Text = "…"
         end))
         connect(UserInputService.InputBegan, function(inp, gp)
             if ScriptUnloaded then return end
             if M.capturingEmoteKey and inp.UserInputType == Enum.UserInputType.Keyboard then
                 M.capturingEmoteKey = false
-                if inp.KeyCode ~= Enum.KeyCode.Unknown then M.emoteKey = inp.KeyCode end
+                if inp.KeyCode ~= Enum.KeyCode.Unknown and inp.KeyCode ~= Enum.KeyCode.Escape then
+                    M.emoteKey = inp.KeyCode
+                    State.MvsdEmoteKey = M.emoteKey.Name
+                    WC_CFG.markDirty()
+                end
                 kbLbl.Text = M.emoteKey.Name
+                task.defer(function() WC_CFG.capturing = false end)
                 return
             end
-            if not gp and inp.KeyCode == M.emoteKey then
+            if not gp and not WC_CFG.capturing and not UserInputService:GetFocusedTextBox() and inp.KeyCode == M.emoteKey then
                 toggleSelectedEmote()
+            end
+        end)
+        WC_CFG.addSyncer(function()
+            local name = tostring(State.MvsdEmoteKey or "X")
+            local okK, kc = pcall(function() return Enum.KeyCode[name] end)
+            if okK and kc then
+                M.emoteKey = kc
+                kbLbl.Text = kc.Name
             end
         end)
     end
@@ -8504,10 +8805,10 @@ do (function()
         makeSlider(mc, "Fov", 50, 120, State.MvsdFov, function(v)
             State.MvsdFov = math.floor(v + 0.5)
             if camera then camera.FieldOfView = State.MvsdFov end
-        end, 0)
-        makeToggle(mc, "Bunny Hop", State.MvsdBhop, function(v) State.MvsdBhop = v end)
-        makeToggle(mc, "Anti Stun", State.MvsdAntiStun, function(v) State.MvsdAntiStun = v end)
-        makeToggle(mc, "Require Match (только в матче)", State.MvsdRequireMatch, function(v) State.MvsdRequireMatch = v end)
+        end, 0, "MvsdFov")
+        makeToggle(mc, "Bunny Hop", State.MvsdBhop, function(v) State.MvsdBhop = v end, "MvsdBhop")
+        makeToggle(mc, "Anti Stun", State.MvsdAntiStun, function(v) State.MvsdAntiStun = v end, "MvsdAntiStun")
+        makeToggle(mc, "Require Match (только в матче)", State.MvsdRequireMatch, function(v) State.MvsdRequireMatch = v end, "MvsdRequireMatch")
     end
 
     -- ---------- FOV круг и Native UI индикатор для Aimbot ----------
@@ -9003,8 +9304,40 @@ local function ToggleMenu() setMenuOpen(not isOpen) end
 CloseButton.MouseButton1Click:Connect(function() setMenuOpen(false) end)
 
 connect(UserInputService.InputBegan, function(input, gameProcessed)
-    if gameProcessed then return end
-    if not WC_CFG.capturing and input.KeyCode == WC_CFG.menuKeyCode() then ToggleMenu() end
+    if ScriptUnloaded then return end
+    if WC_CFG.activeBind then
+        local kn = WC_CFG.inputKeyName(input)
+        if not kn then return end
+        local entry = WC_CFG.activeBind
+        WC_CFG.activeBind = nil
+        if kn == "Escape" then
+            entry.refresh()
+        elseif kn == "Backspace" or kn == "Delete" then
+            WC_CFG.settings.binds[entry.id] = nil
+            WC_CFG.saveSettings()
+            entry.refresh()
+            WC_CFG.markDirty()
+            notify("Бинд снят", entry.title)
+        else
+            WC_CFG.settings.binds[entry.id] = kn
+            WC_CFG.saveSettings()
+            entry.refresh()
+            WC_CFG.markDirty()
+            notify("Бинд назначен", entry.title .. " -> " .. WC_CFG.shortKey(kn))
+        end
+        task.defer(function() WC_CFG.capturing = false end)
+        return
+    end
+    if gameProcessed or UserInputService:GetFocusedTextBox() then return end
+    if WC_CFG.capturing then return end
+    if input.KeyCode == WC_CFG.menuKeyCode() then ToggleMenu() end
+    local kn = WC_CFG.inputKeyName(input)
+    if not kn then return end
+    for _, b in ipairs(WC_CFG.binds) do
+        if WC_CFG.settings.binds[b.id] == kn and b.fire then
+            task.spawn(b.fire)
+        end
+    end
 end)
 
 -- ================= ПЕРЕТАСКИВАНИЕ =================
@@ -9123,7 +9456,7 @@ do (function()
         keyLbl.TextColor3 = Color3.fromRGB(255, 210, 120)
     end)
     connect(UserInputService.InputBegan, function(input)
-        if not WC_CFG.capturing or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+        if not WC_CFG.capturing or WC_CFG.activeBind or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
         local kc = input.KeyCode
         if kc == Enum.KeyCode.Unknown then return end
         if kc ~= Enum.KeyCode.Escape then
@@ -9137,6 +9470,81 @@ do (function()
         task.defer(function() WC_CFG.capturing = false end)
     end)
 
+    local bindsRow = new("Frame", {Size = UDim2.new(1, -4, 0, 60), LayoutOrder = nextOrder(), Parent = scroll})
+    soft(bindsRow, {radius = 18, transparency = 0.95})
+    new("TextLabel", {Position = UDim2.fromOffset(18, 11), Size = UDim2.new(1, -170, 0, 20), BackgroundTransparency = 1, Text = "Бинды функций", FontFace = F.Semi, TextSize = 15, TextColor3 = Glass.Text, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2, Parent = bindsRow})
+    new("TextLabel", {Position = UDim2.fromOffset(18, 31), Size = UDim2.new(1, -170, 0, 16), BackgroundTransparency = 1, Text = "ЛКМ на «Бинд» -> клавиша (ПКМ / Backspace — сброс)", FontFace = F.Regular, TextSize = 12, TextColor3 = Glass.TextDim, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 2, Parent = bindsRow})
+    local clearBindsBtn = glassButton(bindsRow, "Сбросить все", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(140, 36)},
+        {radius = "full", transparency = 0.86, textSize = 13, font = F.Bold, textColor = Color3.fromRGB(255, 150, 140)})
+    clearBindsBtn.MouseButton1Click:Connect(guarded(function()
+        WC_CFG.clearAllBinds()
+        notify("Бинды", "Все бинды функций сброшены")
+    end))
+
+    -- список всех функций для биндов
+    local bindListRow = new("Frame", {Size = UDim2.new(1, -4, 0, 42), LayoutOrder = nextOrder(), BackgroundTransparency = 1, Parent = scroll})
+    local allBindsBtn = glassButton(bindListRow, "Все функции и бинды", {Size = UDim2.new(1, -4, 0, 34)}, {radius = "full", transparency = 0.88, textSize = 13, font = F.Bold})
+    local allBindsHolder = new("Frame", {Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Visible = false, LayoutOrder = nextOrder(), Parent = scroll})
+    new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = allBindsHolder})
+    local bindPainters = {}
+    local function renderAllBinds()
+        for _, ch in ipairs(allBindsHolder:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
+        table.clear(bindPainters)
+        if #WC_CFG.binds == 0 then
+            new("TextLabel", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Text = "Пока нет функций для биндов", FontFace = F.Medium, TextSize = 12, TextColor3 = Glass.TextMute, Parent = allBindsHolder})
+            return
+        end
+        for i, entry in ipairs(WC_CFG.binds) do
+            local row = new("Frame", {Size = UDim2.new(1, 0, 0, 34), LayoutOrder = i, BackgroundTransparency = 1, Parent = allBindsHolder})
+            soft(row, {radius = 12, transparency = 0.96})
+            new("TextLabel", {Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -96, 1, 0), BackgroundTransparency = 1,
+                Text = entry.title or entry.id, FontFace = F.Medium, TextSize = 12, TextColor3 = Glass.Text,
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 2, Parent = row})
+            local keyLbl = new("TextLabel", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(72, 24),
+                BackgroundColor3 = Glass.White, BackgroundTransparency = 0.92, Text = "Бинд", FontFace = F.Semi, TextSize = 11, TextColor3 = Glass.TextMute, ZIndex = 3, Parent = row})
+            corner(keyLbl, "full")
+            local hit = new("TextButton", {Text = "", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0), ZIndex = 5, Parent = row})
+            local function paint()
+                local kn = WC_CFG.settings.binds[entry.id]
+                if WC_CFG.activeBind == entry then
+                    keyLbl.Text = "..."; keyLbl.TextColor3 = Color3.fromRGB(255, 210, 120)
+                elseif kn and kn ~= "" then
+                    keyLbl.Text = WC_CFG.shortKey(kn); keyLbl.TextColor3 = Glass.Text
+                else
+                    keyLbl.Text = "Бинд"; keyLbl.TextColor3 = Glass.TextMute
+                end
+            end
+            hit.MouseButton1Click:Connect(guarded(function()
+                if WC_CFG.activeBind == entry then
+                    WC_CFG.activeBind = nil; WC_CFG.capturing = false; WC_CFG.refreshBindLabels(); return
+                end
+                WC_CFG.activeBind = entry
+                WC_CFG.capturing = true
+                WC_CFG.refreshBindLabels()
+            end))
+            hit.MouseButton2Click:Connect(guarded(function()
+                if WC_CFG.settings.binds[entry.id] then
+                    WC_CFG.settings.binds[entry.id] = nil
+                    WC_CFG.saveSettings()
+                    WC_CFG.refreshBindLabels()
+                    WC_CFG.markDirty()
+                    notify("Бинд снят", entry.title or entry.id)
+                end
+            end))
+            paint()
+            table.insert(bindPainters, paint)
+        end
+    end
+    WC_CFG.onBindsChanged = function()
+        for _, p in ipairs(bindPainters) do pcall(p) end
+    end
+    local bindsOpen = false
+    allBindsBtn.MouseButton1Click:Connect(guarded(function()
+        bindsOpen = not bindsOpen
+        allBindsHolder.Visible = bindsOpen
+        if bindsOpen then renderAllBinds() end
+    end))
+
     -- ---------- раздел КОНФИГИ ----------
     makeSection(scroll, "КОНФИГИ")
     if not WC_CFG.canFile then
@@ -9149,13 +9557,14 @@ do (function()
     local refreshBtn = glassButton(actions, "Обновить список", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0.38, -4, 1, 0)}, {radius = "full", transparency = 0.9, textSize = 12})
     local listHolder = new("Frame", {Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = nextOrder(), Parent = scroll})
     new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = listHolder})
-    new("TextLabel", {Size = UDim2.new(1, -4, 0, 34), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Text = "★ — конфиг загружается автоматически при запуске скрипта. В конфиг попадают визуалы, движение, ESP и косметика.", FontFace = F.Regular, TextSize = 11, TextColor3 = Glass.TextMute, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Parent = scroll})
+    new("TextLabel", {Size = UDim2.new(1, -4, 0, 34), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Text = "★ — конфиг загружается автоматически при запуске скрипта. В конфиг попадают визуалы, движение, ESP, косметика и настройки вкладки «Игра».", FontFace = F.Regular, TextSize = 11, TextColor3 = Glass.TextMute, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Parent = scroll})
 
     -- применить загруженный конфиг на лету
     local function applyLoaded(d)
         local before = {}
         for i, c in ipairs(WC_CFG.cards) do before[i] = State[c.key] == true end
         WC_CFG.applyToState(d)
+        for _, fn in ipairs(WC_CFG.syncers) do pcall(fn) end
         for i, c in ipairs(WC_CFG.cards) do
             local now = State[c.key] == true
             pcall(c.sw.set, now, true)
@@ -9203,15 +9612,18 @@ do (function()
                 local d = WC_CFG.read(name)
                 if not d then notify("Конфиги", "Не удалось прочитать «" .. name .. "»"); return end
                 applyLoaded(d)
+                WC_CFG.activeConfig = name
                 notify("Конфиг загружен", name .. " — функции и переключатели применены")
             end))
             saveB.MouseButton1Click:Connect(guarded(function()
                 local ok, res = WC_CFG.save(name)
+                if ok then WC_CFG.activeConfig = name end
                 notify("Конфиги", ok and ("Перезаписан: " .. name) or ("Ошибка: " .. tostring(res)))
             end))
             autoB.MouseButton1Click:Connect(guarded(function()
                 S.autoload = (S.autoload == name) and "" or name
                 WC_CFG.saveSettings()
+                if S.autoload ~= "" then WC_CFG.activeConfig = S.autoload end
                 renderList()
             end))
             delB.MouseButton1Click:Connect(guarded(function()
@@ -9222,6 +9634,7 @@ do (function()
                 end
                 if WC_CFG.delete(name) then
                     if S.autoload == name then S.autoload = ""; WC_CFG.saveSettings() end
+                    if WC_CFG.activeConfig == name then WC_CFG.activeConfig = nil end
                     notify("Конфиги", "Удалён: " .. name)
                 else
                     notify("Конфиги", "Экзекьютор не умеет удалять файлы")
@@ -9235,6 +9648,7 @@ do (function()
         if name == "" then notify("Конфиги", "Впиши имя конфига (буквы, цифры, - _ пробел)"); return end
         local ok, res = WC_CFG.save(name)
         if ok then
+            WC_CFG.activeConfig = name
             nameBox.Text = ""
             notify("Конфиг сохранён", res)
             renderList()
