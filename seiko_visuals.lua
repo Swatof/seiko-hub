@@ -121,12 +121,21 @@ local Colors = {
 local currentESPColor = Color3.fromRGB(255, 105, 180)
 local espHPEnabled = false
 local espEnabled = false
+local espNameEnabled = false
+local espDistEnabled = false
 local esp3DEnabled = false
 local espBoxStyle = "Corner"
 local espShowHPText = false
 local esp3DFillTrans = 0.55
 local esp3DOutlineTrans = 0
 local isOpen = false
+
+local function any2DESP()
+    return espEnabled or espNameEnabled or espDistEnabled or espHPEnabled
+end
+local function anyESP()
+    return any2DESP() or esp3DEnabled
+end
 
 local Themes = {
     Black = {Bg = Color3.fromRGB(12,12,18), Card = Color3.fromRGB(18,18,24), Stroke = Color3.fromRGB(50,50,65), Accent = Color3.fromRGB(200,200,255), Text = Color3.fromRGB(255,255,255), VisualColor = Color3.fromRGB(255,255,255)},
@@ -152,8 +161,9 @@ local State = {
     BgEnabled = false, BgIndex = 1, BgTransparency = 0.3, BgDim = 0.5,
     UISoundsEnabled = true,
     Cos = {},
-    EspEnabled = false, EspHpEnabled = false, Esp3DEnabled = false,
+    EspEnabled = false, EspNameEnabled = false, EspDistEnabled = false, EspHpEnabled = false, Esp3DEnabled = false,
     EspBoxStyle = "Corner", EspShowHPText = false, Esp3DFillTrans = 0.55, Esp3DOutlineTrans = 0,
+    OptimizeEnabled = false, OptShadows = true, OptEffects = true, OptTerrain = true,
 }
 -- ================= НАСТРОЙКИ И КОНФИГИ =================
 -- settings.json — глобальные настройки (клавиша меню, автозагрузка);
@@ -3845,6 +3855,95 @@ createCard(VisualsScroll, {title = "HUD", desc = "Watermark + скрывает H
 
 createCard(VisualsScroll, {title = "Звуки", desc = "Мягкие звуки интерфейса", key = "UISoundsEnabled"})
 
+makeSection(VisualsScroll, "ОПТИМИЗАЦИЯ")
+
+do
+    local optBackup = {
+        shadows = nil,
+        water = nil,
+        effects = {},
+    }
+    local function applyOptimization(on)
+        if on then
+            if State.OptShadows then
+                if optBackup.shadows == nil then optBackup.shadows = Lighting.GlobalShadows end
+                Lighting.GlobalShadows = false
+            elseif optBackup.shadows ~= nil then
+                Lighting.GlobalShadows = optBackup.shadows
+                optBackup.shadows = nil
+            end
+            if State.OptTerrain then
+                local ter = Workspace:FindFirstChildOfClass("Terrain")
+                if ter then
+                    if not optBackup.water then
+                        optBackup.water = {
+                            sz = ter.WaterWaveSize,
+                            spd = ter.WaterWaveSpeed,
+                            ref = ter.WaterReflectance,
+                        }
+                    end
+                    ter.WaterWaveSize = 0
+                    ter.WaterWaveSpeed = 0
+                    ter.WaterReflectance = 0
+                end
+            elseif optBackup.water then
+                local ter = Workspace:FindFirstChildOfClass("Terrain")
+                if ter then
+                    ter.WaterWaveSize = optBackup.water.sz
+                    ter.WaterWaveSpeed = optBackup.water.spd
+                    ter.WaterReflectance = optBackup.water.ref
+                end
+                optBackup.water = nil
+            end
+            if State.OptEffects then
+                for _, eff in ipairs(Lighting:GetChildren()) do
+                    if (eff:IsA("PostEffect") and eff.Name ~= "SeikoMotionBlur" and eff.Name ~= "SeikoWorldCC" and eff.Name ~= "WC_ColorCorrection") then
+                        if optBackup.effects[eff] == nil then optBackup.effects[eff] = eff.Enabled end
+                        eff.Enabled = false
+                    end
+                end
+            else
+                for eff, old in pairs(optBackup.effects) do
+                    if eff and eff.Parent then eff.Enabled = old end
+                end
+                optBackup.effects = {}
+            end
+        else
+            if optBackup.shadows ~= nil then Lighting.GlobalShadows = optBackup.shadows; optBackup.shadows = nil end
+            if optBackup.water then
+                local ter = Workspace:FindFirstChildOfClass("Terrain")
+                if ter then
+                    ter.WaterWaveSize = optBackup.water.sz
+                    ter.WaterWaveSpeed = optBackup.water.spd
+                    ter.WaterReflectance = optBackup.water.ref
+                end
+                optBackup.water = nil
+            end
+            for eff, old in pairs(optBackup.effects) do
+                if eff and eff.Parent then eff.Enabled = old end
+            end
+            optBackup.effects = {}
+        end
+    end
+
+    createCard(VisualsScroll, {title = "FPS Boost (Графика)", desc = "Убирает лишние тени, эффекты карты и волны воды (обратимо)", key = "OptimizeEnabled",
+        onToggle = function(s) applyOptimization(s) end,
+        settings = function(p)
+            makeToggle(p, "Отключить тени карты (GlobalShadows)", State.OptShadows, function(v)
+                State.OptShadows = v
+                if State.OptimizeEnabled then applyOptimization(true) end
+            end)
+            makeToggle(p, "Облегчить эффекты карты (Bloom / DoF / SunRays)", State.OptEffects, function(v)
+                State.OptEffects = v
+                if State.OptimizeEnabled then applyOptimization(true) end
+            end)
+            makeToggle(p, "Упростить воду (Terrain)", State.OptTerrain, function(v)
+                State.OptTerrain = v
+                if State.OptimizeEnabled then applyOptimization(true) end
+            end)
+        end})
+end
+
 -- ================= ВКЛАДКА ESP =================
 local ESPList = makeScrollPage(new("Frame", {Size = UDim2.new(0, 300, 1, 0), BackgroundTransparency = 1, Parent = ESPTab}))
 
@@ -3966,7 +4065,7 @@ end
 
 local RefreshAllESPs = function() end
 
-createCard(ESPList, {title = "ESP", desc = "Боксы, имена, дистанция", key = "EspEnabled",
+createCard(ESPList, {title = "Box ESP", desc = "2D рамка вокруг персонажа", key = "EspEnabled",
     onToggle = function(s) espEnabled = s; RefreshAllESPs() end})
 
 makeSegmented(ESPList, "Стиль бокса", {"Corner", "Full", "Filled"}, espBoxStyle, function(opt)
@@ -3975,13 +4074,19 @@ makeSegmented(ESPList, "Стиль бокса", {"Corner", "Full", "Filled"}, es
     applyESPStyle()
 end)
 
+createCard(ESPList, {title = "Ник персонажа", desc = "Отображать имя над персонажем", key = "EspNameEnabled",
+    onToggle = function(s) espNameEnabled = s; RefreshAllESPs() end})
+
+createCard(ESPList, {title = "Дистанция", desc = "Отображать расстояние в метрах", key = "EspDistEnabled",
+    onToggle = function(s) espDistEnabled = s; RefreshAllESPs() end})
+
 createCard(ESPList, {title = "Health Bar", desc = "Градиентная полоска здоровья", key = "EspHpEnabled",
-    onToggle = function(s) espHPEnabled = s end})
+    onToggle = function(s) espHPEnabled = s; RefreshAllESPs() end})
 
 createCard(ESPList, {title = "HP в цифрах", desc = "Показывать число HP рядом с баром", key = "EspShowHPText",
     onToggle = function(s) espShowHPText = s end})
 
-createCard(ESPList, {title = "3D ESP (WH)", desc = "Подсветка всего тела сквозь стены", key = "Esp3DEnabled",
+createCard(ESPList, {title = "3D ESP (WH)", desc = "Подсветка всего тела сквозь стены (можно совмещать с 2D)", key = "Esp3DEnabled",
     onToggle = function(s) esp3DEnabled = s; RefreshAllESPs() end})
 
 do -- карточка прозрачности 3D ESP
@@ -4150,16 +4255,19 @@ local hint = new("TextLabel", {
 liquid(hint, {radius = "full", transparency = 0.9, sheen = false, glint = false, lens = false})
 
 local ESPPreviewClone = nil
+local previewParts = {}
+local previewDirty = true
 local previewAngle = 180
 local previewZoom = 1.0
 local previewCenter = Vector3.new(0, 0, 0)
 local previewRadius = 4.0
 
-local function getModelVisualBounds(model)
+local function getModelVisualBounds(model, cachedParts)
     local minV = Vector3.new(math.huge, math.huge, math.huge)
     local maxV = Vector3.new(-math.huge, -math.huge, -math.huge)
-    for _, v in ipairs(model:GetDescendants()) do
-        if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" and v.Name ~= "ESP3DPreviewPart" and v.Transparency < 0.95 then
+    local list = cachedParts or model:GetDescendants()
+    for _, v in ipairs(list) do
+        if v and v.Parent and v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" and v.Name ~= "ESP3DPreviewPart" and v.Transparency < 0.95 then
             local cf, sz = v.CFrame, v.Size * 0.5
             for xi = -1, 1, 2 do
                 for yi = -1, 1, 2 do
@@ -4231,8 +4339,9 @@ local function CreateCharacterPreview()
             table.insert(PreviewOverlayParts, ov)
         end
     end
+    previewParts = srcParts
     clone:PivotTo(CFrame.Angles(0, math.rad(previewAngle), 0))
-    local minV, maxV = getModelVisualBounds(clone)
+    local minV, maxV = getModelVisualBounds(clone, previewParts)
     local size = maxV - minV
     local center = (minV + maxV) * 0.5
     -- сдвигаем модель так, чтобы её реальный визуальный центр был строго в (0, 0.25, 0)
@@ -4243,10 +4352,11 @@ local function CreateCharacterPreview()
     previewRadius = math.max(size.Y * 0.55, size.X * 0.65, 2.2)
     updateESPCamera()
     ESPPreviewClone = clone
+    previewDirty = true
 end
 
 local function UpdatePreviewESP()
-    if (not espEnabled and not esp3DEnabled) or not ESPTab.Visible or not isOpen then
+    if (not anyESP()) or not ESPTab.Visible or not isOpen then
         PreviewESPBox.Visible = false
         previewFill.Visible = false
         layoutCornerSet(previewCorners, 0, 0, 0, 0, currentESPColor, false, 2)
@@ -4256,7 +4366,8 @@ local function UpdatePreviewESP()
         for _, p in ipairs(PreviewOverlayParts) do p.Transparency = 1 end
         return
     end
-    local showBox = espEnabled and not esp3DEnabled
+    local showBox = espEnabled
+    local showLabel = espNameEnabled or espDistEnabled
     local w, h = ESPPreviewFrame.AbsoluteSize.X, ESPPreviewFrame.AbsoluteSize.Y
     local s = windowScale()
     if s <= 0 then s = 1 end
@@ -4264,7 +4375,7 @@ local function UpdatePreviewESP()
 
     local x, y, boxW, boxH
     if ESPPreviewClone and ESPPreviewClone.Parent then
-        local minV, maxV = getModelVisualBounds(ESPPreviewClone)
+        local minV, maxV = getModelVisualBounds(ESPPreviewClone, previewParts)
         local sxMin, syMin, sxMax, syMax = math.huge, math.huge, -math.huge, -math.huge
         local anyOn = false
         local camCF = ESPViewportCam.CFrame
@@ -4309,12 +4420,18 @@ local function UpdatePreviewESP()
     layoutCornerSet(previewCorners, x, y, boxW, boxH, currentESPColor, isCorner, 2)
 
     PreviewNameLabel.Position = UDim2.fromOffset(x + boxW / 2, y - 4)
-    PreviewNameLabel.Text = player.DisplayName .. "  [12m]"
-    PreviewNameLabel.Visible = showBox
+    if espNameEnabled and espDistEnabled then
+        PreviewNameLabel.Text = player.DisplayName .. "  [12m]"
+    elseif espNameEnabled then
+        PreviewNameLabel.Text = player.DisplayName
+    else
+        PreviewNameLabel.Text = "[12m]"
+    end
+    PreviewNameLabel.Visible = showLabel
 
-    PreviewHPBarBg.Visible = showBox and espHPEnabled
-    PreviewHPText.Visible = showBox and espHPEnabled and espShowHPText
-    if showBox and espHPEnabled then
+    PreviewHPBarBg.Visible = espHPEnabled
+    PreviewHPText.Visible = espHPEnabled and espShowHPText
+    if espHPEnabled then
         PreviewHPBarBg.Position = UDim2.fromOffset(x - 7, y)
         PreviewHPBarBg.Size = UDim2.fromOffset(3, boxH)
         PreviewHPBarFill.Size = UDim2.fromScale(1, 0.85)
@@ -4342,9 +4459,10 @@ do
             lastX = x
             if ESPPreviewClone and ESPPreviewClone.Parent then
                 ESPPreviewClone:PivotTo(CFrame.Angles(0, math.rad(previewAngle), 0))
-                local minV, maxV = getModelVisualBounds(ESPPreviewClone)
+                local minV, maxV = getModelVisualBounds(ESPPreviewClone, previewParts)
                 local center = (minV + maxV) * 0.5
                 ESPPreviewClone:PivotTo(ESPPreviewClone:GetPivot() + (previewCenter - center))
+                previewDirty = true
             end
         elseif i.UserInputType == Enum.UserInputType.MouseWheel and ESPTab.Visible and isOpen then
             local mp = pointerPos(i)
@@ -4434,6 +4552,12 @@ local function CreateESPForModel(model)
         Visible = false, AnchorPoint = Vector2.new(1, 0.5), Size = UDim2.fromOffset(30, 14),
         TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 3, Parent = sg,
     })
+    local cachedBody = {}
+    for _, partName in ipairs(ESP_BODY) do
+        local p = model:FindFirstChild(partName)
+        if p and p:IsA("BasePart") then table.insert(cachedBody, p) end
+    end
+    d.bodyParts = cachedBody
     activeESPs[model] = d
 end
 
@@ -4452,9 +4576,17 @@ local function updateESP(model, d)
 
     local minV = Vector3.new(math.huge, math.huge, math.huge)
     local maxV = Vector3.new(-math.huge, -math.huge, -math.huge)
-    for _, partName in ipairs(ESP_BODY) do
-        local p = model:FindFirstChild(partName)
-        if p and p:IsA("BasePart") then
+    local bodyParts = d.bodyParts
+    if not bodyParts or #bodyParts == 0 then
+        bodyParts = {}
+        for _, partName in ipairs(ESP_BODY) do
+            local p = model:FindFirstChild(partName)
+            if p and p:IsA("BasePart") then table.insert(bodyParts, p) end
+        end
+        d.bodyParts = bodyParts
+    end
+    for _, p in ipairs(bodyParts) do
+        if p and p.Parent then
             local sz, pos = p.Size, p.Position
             minV = Vector3.new(math.min(minV.X, pos.X - sz.X / 2), math.min(minV.Y, pos.Y - sz.Y / 2), math.min(minV.Z, pos.Z - sz.Z / 2))
             maxV = Vector3.new(math.max(maxV.X, pos.X + sz.X / 2), math.max(maxV.Y, pos.Y + sz.Y / 2), math.max(maxV.Z, pos.Z + sz.Z / 2))
@@ -4484,13 +4616,13 @@ local function updateESP(model, d)
     if not WC_PROJ.place(d.pn, center + right * ((rMin + rMax) / 2) + up * ((uMin + uMax) / 2), W, H, boxCX / W, boxCY / H) then
         hideESP(d); return
     end
-    -- WC_PROJ.place включает панель: при 3D ESP боксы, ник и HP не показываем
-    d.pn.sg.Enabled = espEnabled and not esp3DEnabled
+    -- WC_PROJ.place включает панель: показываем её независимо от 3D ESP, если включён любой 2D-элемент
+    d.pn.sg.Enabled = any2DESP()
 
     local bx = (W - bw) / 2
-    local isCorner = (espBoxStyle == "Corner")
-    local isFull = (espBoxStyle == "Full" or espBoxStyle == "Filled")
-    local isFilled = (espBoxStyle == "Filled")
+    local isCorner = espEnabled and (espBoxStyle == "Corner")
+    local isFull = espEnabled and (espBoxStyle == "Full" or espBoxStyle == "Filled")
+    local isFilled = espEnabled and (espBoxStyle == "Filled")
     d.box.Position = UDim2.fromOffset(bx, ESP_TOP)
     d.box.Size = UDim2.fromOffset(bw, bh)
     d.box.Visible = isFull
@@ -4499,11 +4631,26 @@ local function updateESP(model, d)
     d.fill.Visible = isFilled
     layoutCornerSet(d.corners, bx, ESP_TOP, bw, bh, currentESPColor, isCorner, 2)
 
-    local dist = 0
-    local myChar = player.Character
-    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-    if myRoot then dist = (myRoot.Position - hrp.Position).Magnitude end
-    d.nameLabel.Text = string.format("%s  [%dm]", d.baseName, math.floor(dist + 0.5))
+    if espNameEnabled or espDistEnabled then
+        if espNameEnabled and espDistEnabled then
+            local dist = 0
+            local myChar = player.Character
+            local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+            if myRoot then dist = (myRoot.Position - hrp.Position).Magnitude end
+            d.nameLabel.Text = string.format("%s  [%dm]", d.baseName, math.floor(dist + 0.5))
+        elseif espNameEnabled then
+            d.nameLabel.Text = d.baseName
+        else
+            local dist = 0
+            local myChar = player.Character
+            local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+            if myRoot then dist = (myRoot.Position - hrp.Position).Magnitude end
+            d.nameLabel.Text = string.format("[%dm]", math.floor(dist + 0.5))
+        end
+        d.nameLabel.Visible = true
+    else
+        d.nameLabel.Visible = false
+    end
 
     if espHPEnabled then
         local hp = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
@@ -4535,7 +4682,7 @@ _genv.__WC_ESP_BIND = ESP_BIND
 RunService:BindToRenderStep(ESP_BIND, Enum.RenderPriority.Last.Value, function()
     if ScriptUnloaded then pcall(function() RunService:UnbindFromRenderStep(ESP_BIND) end) return end
     -- пока двигают ползунок поправки — ESP видно даже при открытом меню
-    local hideAll = (isOpen and os.clock() > (WC_PROJ.calibUntil or 0)) or (not espEnabled and not esp3DEnabled)
+    local hideAll = (isOpen and os.clock() > (WC_PROJ.calibUntil or 0)) or (not anyESP())
     for model, d in pairs(activeESPs) do
         if not model.Parent then
             RemoveESP(model)
@@ -4548,22 +4695,47 @@ RunService:BindToRenderStep(ESP_BIND, Enum.RenderPriority.Last.Value, function()
 end)
 
 local function scanESP()
-    for _, obj in ipairs(Workspace:GetDescendants()) do
+    -- Сначала игроки (мгновенно, без тяжёлого обхода всей карты)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= player and plr.Character and not activeESPs[plr.Character] then
+            CreateESPForModel(plr.Character)
+        end
+    end
+    -- Плюс только верхний уровень Workspace для NPC/ботов (вместо GetDescendants!)
+    for _, obj in ipairs(Workspace:GetChildren()) do
         if obj:IsA("Model") and not activeESPs[obj] and (obj:FindFirstChildOfClass("Humanoid") or obj:FindFirstChild("HumanoidRootPart")) then
             CreateESPForModel(obj)
         end
     end
 end
 
+-- Мгновенное добавление ESP при спавне новых игроков без фризов
+connect(Players.PlayerAdded, function(plr)
+    connect(plr.CharacterAdded, function(char)
+        if anyESP() and not ScriptUnloaded then
+            task.defer(function() CreateESPForModel(char) end)
+        end
+    end)
+end)
+for _, plr in ipairs(Players:GetPlayers()) do
+    if plr ~= player then
+        connect(plr.CharacterAdded, function(char)
+            if anyESP() and not ScriptUnloaded then
+                task.defer(function() CreateESPForModel(char) end)
+            end
+        end)
+    end
+end
+
 RefreshAllESPs = function()
     for model in pairs(activeESPs) do RemoveESP(model) end
-    if espEnabled or esp3DEnabled then scanESP() end
+    if anyESP() then scanESP() end
 end
 
 task.spawn(function()
     while not ScriptUnloaded do
         task.wait(2)
-        if (espEnabled or esp3DEnabled) and not isOpen and not ScriptUnloaded then scanESP() end
+        if anyESP() and not isOpen and not ScriptUnloaded then scanESP() end
     end
 end)
 
