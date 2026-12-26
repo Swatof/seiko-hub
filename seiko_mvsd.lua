@@ -8514,6 +8514,7 @@ do (function()
     local mvsdHudGui = new("ScreenGui", {
         Name = "SeikoMvsdAimHUD", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 994, Parent = parentGui,
     })
+    pcall(function() mvsdHudGui.ScreenInsets = Enum.ScreenInsets.None end)
     local fovFrame = new("Frame", {
         AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(260, 260),
         BackgroundTransparency = 1, Visible = false, Parent = mvsdHudGui,
@@ -8530,6 +8531,40 @@ do (function()
     })
     M.nativeStatus = nativeLbl
 
+    local function getAimCursorPos()
+        local vp = camera and camera.ViewportSize or Vector2.new(1920, 1080)
+        if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+            return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+        end
+        return UserInputService:GetMouseLocation()
+    end
+
+    local function rotateVectorTo(v1, v2)
+        local a, b = v1.Unit, v2.Unit
+        local dot = math.clamp(a:Dot(b), -1, 1)
+        if dot > 0.99999 then return CFrame.identity end
+        if dot < -0.99999 then
+            local perp = math.abs(a.X) < 0.9 and Vector3.new(1, 0, 0) or Vector3.new(0, 1, 0)
+            return CFrame.fromAxisAngle(a:Cross(perp).Unit, math.pi)
+        end
+        return CFrame.fromAxisAngle(a:Cross(b).Unit, math.acos(dot))
+    end
+
+    local function aimCursorAt(aimPos, cursorPos)
+        if not camera then return end
+        local camPos = camera.CFrame.Position
+        local targetVec = aimPos - camPos
+        if targetVec.Magnitude <= 0.01 then return end
+        if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+            camera.CFrame = CFrame.lookAt(camPos, aimPos)
+        else
+            local ray = camera:ViewportPointToRay(cursorPos.X, cursorPos.Y)
+            local rot = rotateVectorTo(ray.Direction, targetVec.Unit)
+            local newLook = rot * camera.CFrame.LookVector
+            camera.CFrame = CFrame.lookAt(camPos, camPos + newLook)
+        end
+    end
+
     -- ---------- главный цикл MVSD ----------
     local BODY_CHECK_PARTS = {
         "Head", "UpperTorso", "LowerTorso", "Torso", "HumanoidRootPart",
@@ -8540,15 +8575,14 @@ do (function()
         "RightUpperLeg", "RightLowerLeg", "RightFoot",
     }
 
-    local function pickAimbotTarget()
+    local function pickAimbotTarget(cursorPos)
         local myChar = player.Character
         local myHead = myChar and myChar:FindFirstChild("Head")
         local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
         if not myChar or not myHrp or not camera then return nil end
 
         local origin = (State.MvsdRaycast and camera.CFrame.Position) or (myHead and myHead.Position) or myHrp.Position
-        local vp = camera.ViewportSize
-        local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+        local center = cursorPos or getAimCursorPos()
         local bestPlr, bestPart, bestScore, bestDist = nil, nil, math.huge, 0
 
         for _, plr in ipairs(Players:GetPlayers()) do
@@ -8678,7 +8712,16 @@ do (function()
             end
         end
 
-        -- 3. Aimbot + Triggerbot + Auto Shoot
+        -- 3. Aimbot + Triggerbot + Auto Shoot (следит за прицелом мыши и от 1-го, и от 3-го лица)
+        local cursorPos = getAimCursorPos()
+        if M.fovCircle then
+            M.fovCircle.Position = UDim2.fromOffset(cursorPos.X, cursorPos.Y)
+            M.fovCircle.Visible = State.MvsdAimbot and State.MvsdFovCheck and not isOpen
+        end
+        if M.nativeStatus then
+            M.nativeStatus.Position = UDim2.fromOffset(cursorPos.X, cursorPos.Y + 145)
+        end
+
         if State.MvsdAimbot and not isOpen then
             local now = os.clock()
             local lmbDown = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
@@ -8687,7 +8730,7 @@ do (function()
                 or (State.MvsdAimMode == "ПКМ" and rmbDown)
                 or (State.MvsdAimMode == "ЛКМ" and lmbDown)
 
-            local tPlr, tPart, tDist = pickAimbotTarget()
+            local tPlr, tPart, tDist = pickAimbotTarget(cursorPos)
             if tPlr ~= M.aimTarget then
                 M.aimTarget = tPlr
                 M.aimStartTime = now
@@ -8713,8 +8756,8 @@ do (function()
                     local g, eq = getToolByAnim("Gun_Equip")
                     if g and not eq then equipTool(g) end
                 end
-                -- Реальная наводка камеры на цель!
-                camera.CFrame = CFrame.lookAt(camera.CFrame.Position, aimPos)
+                -- Выравнивает камеру так, чтобы цель оказалась ровно под прицелом мыши (работает и от 3-го лица!)
+                aimCursorAt(aimPos, cursorPos)
 
                 local ready = (now - M.aimStartTime) >= State.MvsdReactTime and (now - M.lastShot) >= State.MvsdActionTime
                 if ready and (lmbDown or State.MvsdTriggerbot or State.MvsdAutoShoot) then
@@ -8729,11 +8772,10 @@ do (function()
             M.nativeStatus.Visible = false
         end
 
-        -- Triggerbot (стреляет сам при наведении прицела на врага, работает и без Aimbot!)
+        -- Triggerbot (стреляет сам при наведении курсора/крестика мыши на врага, работает и от 3-го лица!)
         if State.MvsdTriggerbot and not isOpen and camera then
             local now = os.clock()
-            local vp = camera.ViewportSize
-            local ray = camera:ViewportPointToRay(vp.X * 0.5, vp.Y * 0.5)
+            local ray = camera:ViewportPointToRay(cursorPos.X, cursorPos.Y)
             local params = RaycastParams.new()
             params.FilterType = Enum.RaycastFilterType.Exclude
             params.IgnoreWater = true
