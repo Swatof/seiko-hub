@@ -6031,31 +6031,34 @@ do (function()
             end
             if not changed then break end
         end
-        -- аксессуары (волосы, шляпы и т.д.) всегда пере-привязываем по одноимённым аттачментам
-        -- к уже выставленным в позу покоя частям тела, чтобы они не отлетали от головы
+        -- аксессуары (волосы, шляпы и т.д.): если уже корректно приварены рядом с головой, не трогаем
+        -- точную посадку Roblox; если оторвались/улетели — пере-привязываем по одноимённым аттачментам
         local bodyAtt = {}
         for _, d in ipairs(m:GetDescendants()) do
             if d:IsA("Attachment") and d.Parent and d.Parent:IsA("BasePart") and placed[d.Parent] and not d.Parent:FindFirstAncestorOfClass("Accessory") then
                 bodyAtt[d.Name] = d
             end
         end
+        local headPart = m:FindFirstChild("Head")
         for _, acc in ipairs(m:GetChildren()) do
             if acc:IsA("Accessory") then
                 local h = acc:FindFirstChild("Handle")
                 if h and h:IsA("BasePart") then
-                    local attached = false
-                    for _, a in ipairs(h:GetChildren()) do
-                        local b = a:IsA("Attachment") and bodyAtt[a.Name]
-                        if b then
-                            h.CFrame = b.Parent.CFrame * b.CFrame * a.CFrame:Inverse()
-                            placed[h] = true
-                            attached = true
-                            break
+                    local tooFar = headPart and (h.Position - headPart.Position).Magnitude > 2.2
+                    if not placed[h] or tooFar then
+                        local attached = false
+                        for _, a in ipairs(h:GetChildren()) do
+                            local b = a:IsA("Attachment") and bodyAtt[a.Name]
+                            if b then
+                                h.CFrame = b.Parent.CFrame * b.CFrame * a.CFrame:Inverse()
+                                placed[h] = true
+                                attached = true
+                                break
+                            end
                         end
-                    end
-                    if not attached and not placed[h] then
-                        local head = m:FindFirstChild("Head")
-                        if head then h.CFrame = head.CFrame; placed[h] = true end
+                        if not attached and not placed[h] and headPart then
+                            h.CFrame = headPart.CFrame; placed[h] = true
+                        end
                     end
                 end
             end
@@ -6176,9 +6179,10 @@ do (function()
         return cf.Position, math.max(size.Magnitude * 0.5, 0.8)
     end
     function Cos.cameraCF(center, radius, yaw, pitch, fov)
-        local dist = radius / math.tan(math.rad(fov / 2)) * 1.08
+        local dist = radius / math.tan(math.rad(fov / 2)) * 1.26
+        local target = center - V3(0, radius * 0.14, 0)
         local off = CFrame.fromEulerAnglesYXZ(pitch, yaw, 0) * V3(0, 0, dist)
-        return CFrame.lookAt(center + off, center)
+        return CFrame.lookAt(target + off, target)
     end
 end)() end
 -- ================= ВКЛАДКА COSMETICS =================
