@@ -6125,13 +6125,20 @@ do (function()
             task.spawn(function()
                 local char = player.Character
                 local m, done, fromDesc = nil, false, false
-                task.spawn(function()
-                    local ok, res = pcall(genAvatar, char)
-                    if ok and res then m = res; fromDesc = true elseif not ok then warn("[seiko] avatar: " .. tostring(res)) end
-                    done = true
-                end)
-                local t0 = os.clock()
-                while not done and os.clock() - t0 < 8 do task.wait(0.1) end
+                local needDesc = State.KorbloxEnabled or State.HeadlessEnabled
+                if not needDesc and char and char.Parent then
+                    local ok, res = pcall(cloneAvatar, char)
+                    if ok and res then m = res; fromDesc = false; done = true end
+                end
+                if not m then
+                    task.spawn(function()
+                        local ok, res = pcall(genAvatar, char)
+                        if ok and res then m = res; fromDesc = true elseif not ok then warn("[seiko] avatar: " .. tostring(res)) end
+                        done = true
+                    end)
+                    local t0 = os.clock()
+                    while not done and os.clock() - t0 < 8 do task.wait(0.1) end
+                end
                 if not m and char and char.Parent then
                     local ok, res = pcall(cloneAvatar, char)
                     if ok then m = res; fromDesc = false end
@@ -6153,6 +6160,7 @@ do (function()
                         end
                     else
                         -- Для копии живого персонажа запоминаем точное смещение всех аксессуаров относительно головы
+                        -- прямо с живой модели, чтобы волосы/шапки стояли 1 в 1 как в игре
                         local head0 = m:FindFirstChild("Head")
                         local savedAcc = {}
                         if head0 then
@@ -6172,13 +6180,6 @@ do (function()
                                 if h and h:IsA("BasePart") then h.CFrame = head1.CFrame * rel end
                             end
                         end
-                    end
-                    -- Если голова в превью оказалась обычным кубом без закруглённого SpecialMesh — берём форму головы с персонажа
-                    local mHead = m:FindFirstChild("Head")
-                    local cHead = char and char:FindFirstChild("Head")
-                    if mHead and mHead:IsA("Part") and not mHead:FindFirstChildOfClass("SpecialMesh") and cHead then
-                        local cm = cHead:FindFirstChildOfClass("SpecialMesh")
-                        if cm then pcall(function() cm:Clone().Parent = mHead end) end
                     end
                     m.Name = "WC_Avatar"
                 end
