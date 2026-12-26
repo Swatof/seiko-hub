@@ -6124,22 +6124,62 @@ do (function()
             local ver = Cos.avatarVer
             task.spawn(function()
                 local char = player.Character
-                local m, done = nil, false
+                local m, done, fromDesc = nil, false, false
                 task.spawn(function()
                     local ok, res = pcall(genAvatar, char)
-                    if ok then m = res else warn("[seiko] avatar: " .. tostring(res)) end
+                    if ok and res then m = res; fromDesc = true elseif not ok then warn("[seiko] avatar: " .. tostring(res)) end
                     done = true
                 end)
                 local t0 = os.clock()
                 while not done and os.clock() - t0 < 8 do task.wait(0.1) end
                 if not m and char and char.Parent then
                     local ok, res = pcall(cloneAvatar, char)
-                    if ok then m = res end
+                    if ok then m = res; fromDesc = false end
                 end
                 if m then
                     pcall(stripModel, m)
-                    local ok, err = pcall(restPose, m)
-                    if not ok then warn("[seiko] avatar pose: " .. tostring(err)) end
+                    if fromDesc then
+                        -- CreateHumanoidModelFromDescription уже в позе покоя: не ломаем суставы и сварки волос,
+                        -- только ставим модель в ноль и якорим части
+                        local root = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("UpperTorso") or m:FindFirstChild("Torso")
+                        if root then
+                            local inv = root.CFrame:Inverse()
+                            for _, d in ipairs(m:GetDescendants()) do
+                                if d:IsA("BasePart") then
+                                    d.CFrame = inv * d.CFrame
+                                    d.Anchored = true; d.CanCollide = false; d.CanTouch = false; d.CanQuery = true
+                                end
+                            end
+                        end
+                    else
+                        -- Для копии живого персонажа запоминаем точное смещение всех аксессуаров относительно головы
+                        local head0 = m:FindFirstChild("Head")
+                        local savedAcc = {}
+                        if head0 then
+                            for _, acc in ipairs(m:GetChildren()) do
+                                local h = acc:IsA("Accessory") and acc:FindFirstChild("Handle")
+                                if h and h:IsA("BasePart") then
+                                    savedAcc[acc] = head0.CFrame:ToObjectSpace(h.CFrame)
+                                end
+                            end
+                        end
+                        local ok, err = pcall(restPose, m)
+                        if not ok then warn("[seiko] avatar pose: " .. tostring(err)) end
+                        local head1 = m:FindFirstChild("Head")
+                        if head1 then
+                            for acc, rel in pairs(savedAcc) do
+                                local h = acc:FindFirstChild("Handle")
+                                if h and h:IsA("BasePart") then h.CFrame = head1.CFrame * rel end
+                            end
+                        end
+                    end
+                    -- Если голова в превью оказалась обычным кубом без закруглённого SpecialMesh — берём форму головы с персонажа
+                    local mHead = m:FindFirstChild("Head")
+                    local cHead = char and char:FindFirstChild("Head")
+                    if mHead and mHead:IsA("Part") and not mHead:FindFirstChildOfClass("SpecialMesh") and cHead then
+                        local cm = cHead:FindFirstChildOfClass("SpecialMesh")
+                        if cm then pcall(function() cm:Clone().Parent = mHead end) end
+                    end
                     m.Name = "WC_Avatar"
                 end
                 if AV.template then AV.template:Destroy() end
