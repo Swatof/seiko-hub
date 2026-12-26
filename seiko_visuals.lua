@@ -122,6 +122,10 @@ local currentESPColor = Color3.fromRGB(255, 105, 180)
 local espHPEnabled = false
 local espEnabled = false
 local esp3DEnabled = false
+local espBoxStyle = "Corner"
+local espShowHPText = false
+local esp3DFillTrans = 0.55
+local esp3DOutlineTrans = 0
 local isOpen = false
 
 local Themes = {
@@ -149,6 +153,7 @@ local State = {
     UISoundsEnabled = true,
     Cos = {},
     EspEnabled = false, EspHpEnabled = false, Esp3DEnabled = false,
+    EspBoxStyle = "Corner", EspShowHPText = false, Esp3DFillTrans = 0.55, Esp3DOutlineTrans = 0,
 }
 -- ================= НАСТРОЙКИ И КОНФИГИ =================
 -- settings.json — глобальные настройки (клавиша меню, автозагрузка);
@@ -3850,38 +3855,152 @@ local ESPGui = new("ScreenGui", {
 pcall(function() ESPGui.ScreenInsets = Enum.ScreenInsets.None end)
 local activeESPs = {}
 local currentHue, currentSat, currentVal = currentESPColor:ToHSV()
-local previewStroke, PreviewNameLabel
+local previewStroke, previewOutlineStroke, previewFill, previewFillGrad, PreviewNameLabel, PreviewHPText
+local previewCorners = {}
 local PreviewOverlayParts = {}
 local ESPColorDot
+
+local function makeCornerSet(parent, zIndex, thickness)
+    local corners = {}
+    for i = 1, 8 do
+        local bg = new("Frame", {
+            BackgroundColor3 = Glass.Black, BackgroundTransparency = 0.45,
+            BorderSizePixel = 0, Visible = false, ZIndex = zIndex, Parent = parent,
+        })
+        local fg = new("Frame", {
+            BackgroundColor3 = currentESPColor, BackgroundTransparency = 0,
+            BorderSizePixel = 0, Visible = false, ZIndex = zIndex + 1, Parent = parent,
+        })
+        corners[i] = {bg = bg, fg = fg, thick = thickness or 2}
+    end
+    return corners
+end
+
+local function layoutCornerSet(corners, x, y, w, h, color, visible, thickness)
+    local len = math.clamp(math.min(w, h) * 0.28, 4, 18)
+    local t = thickness or 2
+    local specs = {
+        {x, y, len, t},                     -- TL H
+        {x, y, t, len},                     -- TL V
+        {x + w - len, y, len, t},           -- TR H
+        {x + w - t, y, t, len},             -- TR V
+        {x, y + h - t, len, t},             -- BL H
+        {x, y + h - len, t, len},           -- BL V
+        {x + w - len, y + h - t, len, t},   -- BR H
+        {x + w - t, y + h - len, t, len},   -- BR V
+    }
+    for i, c in ipairs(corners) do
+        if visible then
+            local s = specs[i]
+            c.bg.Position = UDim2.fromOffset(s[1] - 1, s[2] - 1)
+            c.bg.Size = UDim2.fromOffset(s[3] + 2, s[4] + 2)
+            c.bg.Visible = true
+            c.fg.Position = UDim2.fromOffset(s[1], s[2])
+            c.fg.Size = UDim2.fromOffset(s[3], s[4])
+            c.fg.BackgroundColor3 = color
+            c.fg.Visible = true
+        else
+            c.bg.Visible = false
+            c.fg.Visible = false
+        end
+    end
+end
+
+local function hpColorGradient()
+    return ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(56, 239, 125)),
+        ColorSequenceKeypoint.new(0.55, Color3.fromRGB(255, 224, 65)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 69, 58)),
+    })
+end
+
+local function applyESPStyle()
+    for _, d in pairs(activeESPs) do
+        if d.highlight then
+            d.highlight.FillTransparency = esp3DFillTrans
+            d.highlight.OutlineTransparency = esp3DOutlineTrans
+        end
+    end
+    if previewFillGrad then
+        previewFillGrad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, currentESPColor),
+            ColorSequenceKeypoint.new(1, Color3.new(currentESPColor.R * 0.25, currentESPColor.G * 0.25, currentESPColor.B * 0.25)),
+        })
+    end
+    for _, d in pairs(activeESPs) do
+        if d.fillGrad then
+            d.fillGrad.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, currentESPColor),
+                ColorSequenceKeypoint.new(1, Color3.new(currentESPColor.R * 0.25, currentESPColor.G * 0.25, currentESPColor.B * 0.25)),
+            })
+        end
+    end
+end
 
 local function applyESPColor()
     currentESPColor = Color3.fromHSV(currentHue, currentSat, currentVal)
     for _, d in pairs(activeESPs) do
         d.stroke.Color = currentESPColor
         d.nameLabel.TextColor3 = currentESPColor
+        if d.fill then d.fill.BackgroundColor3 = currentESPColor end
+        if d.corners then
+            for _, c in ipairs(d.corners) do c.fg.BackgroundColor3 = currentESPColor end
+        end
         if d.highlight then
             d.highlight.FillColor = currentESPColor
             d.highlight.OutlineColor = currentESPColor
+            d.highlight.FillTransparency = esp3DFillTrans
+            d.highlight.OutlineTransparency = esp3DOutlineTrans
         end
     end
     for _, p in ipairs(PreviewOverlayParts) do
         if p.Parent then p.Color = currentESPColor end
     end
     if previewStroke then previewStroke.Color = currentESPColor end
+    if previewFill then previewFill.BackgroundColor3 = currentESPColor end
+    for _, c in ipairs(previewCorners) do c.fg.BackgroundColor3 = currentESPColor end
     if PreviewNameLabel then PreviewNameLabel.TextColor3 = currentESPColor end
     if ESPColorDot then ESPColorDot.BackgroundColor3 = currentESPColor end
+    applyESPStyle()
 end
 
 local RefreshAllESPs = function() end
 
 createCard(ESPList, {title = "ESP", desc = "Боксы, имена, дистанция", key = "EspEnabled",
     onToggle = function(s) espEnabled = s; RefreshAllESPs() end})
-    
-createCard(ESPList, {title = "Health Bar", desc = "Полоска здоровья", key = "EspHpEnabled",
+
+makeSegmented(ESPList, "Стиль бокса", {"Corner", "Full", "Filled"}, espBoxStyle, function(opt)
+    espBoxStyle = opt
+    State.EspBoxStyle = opt
+    applyESPStyle()
+end)
+
+createCard(ESPList, {title = "Health Bar", desc = "Градиентная полоска здоровья", key = "EspHpEnabled",
     onToggle = function(s) espHPEnabled = s end})
 
-createCard(ESPList, {title = "3D ESP (WH)", desc = "Подсветка всего тела сквозь стены, цвет из «Цвет ESP»", key = "Esp3DEnabled",
+createCard(ESPList, {title = "HP в цифрах", desc = "Показывать число HP рядом с баром", key = "EspShowHPText",
+    onToggle = function(s) espShowHPText = s end})
+
+createCard(ESPList, {title = "3D ESP (WH)", desc = "Подсветка всего тела сквозь стены", key = "Esp3DEnabled",
     onToggle = function(s) esp3DEnabled = s; RefreshAllESPs() end})
+
+do -- карточка прозрачности 3D ESP
+    local ch = new("Frame", {Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nextOrder(), Parent = ESPList})
+    soft(ch, {radius = 18, transparency = 0.95, sheen = false})
+    new("UIPadding", {PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12), PaddingLeft = UDim.new(0, 16), PaddingRight = UDim.new(0, 16), Parent = ch})
+    new("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = ch})
+    new("TextLabel", {Text = "Настройка 3D ESP", FontFace = F.Semi, TextSize = 14, TextColor3 = Glass.Text, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = nextOrder(), ZIndex = 2, Parent = ch})
+    makeSlider(ch, "Прозрачность заливки", 0, 1, esp3DFillTrans, function(v)
+        esp3DFillTrans = v
+        State.Esp3DFillTrans = v
+        applyESPStyle()
+    end)
+    makeSlider(ch, "Прозрачность контура", 0, 1, esp3DOutlineTrans, function(v)
+        esp3DOutlineTrans = v
+        State.Esp3DOutlineTrans = v
+        applyESPStyle()
+    end)
+end
 
 do -- карточка цвета
     local cc = new("Frame", {Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nextOrder(), Parent = ESPList})
@@ -3960,35 +4079,112 @@ end
 
 local ESPPreviewFrame = new("Frame", {Name = "Preview", Position = UDim2.fromOffset(310, 2), Size = UDim2.new(1, -312, 1, -4), ClipsDescendants = true, Parent = ESPTab})
 soft(ESPPreviewFrame, {radius = 20, transparency = 0.96, sheen = false})
+new("UIGradient", {
+    Rotation = 90,
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 32, 48)),
+        ColorSequenceKeypoint.new(0.65, Color3.fromRGB(16, 18, 28)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 13, 20)),
+    }),
+    Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.55),
+        NumberSequenceKeypoint.new(1, 0.35),
+    }),
+    Parent = ESPPreviewFrame,
+})
 
 local ESPViewport = new("ViewportFrame", {
-    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Ambient = Color3.fromRGB(170, 175, 190),
-    LightColor = Glass.White, LightDirection = Vector3.new(-0.4, -1, -0.6), ZIndex = 2, Parent = ESPPreviewFrame,
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+    Ambient = Color3.fromRGB(145, 155, 185),
+    LightColor = Color3.fromRGB(255, 248, 236),
+    LightDirection = Vector3.new(-0.55, -0.85, -0.65),
+    ZIndex = 2, Parent = ESPPreviewFrame,
 })
-local ESPViewportCam = new("Camera", {FieldOfView = 40, Parent = ESPViewport})
+local ESPViewportCam = new("Camera", {FieldOfView = 36, Parent = ESPViewport})
 ESPViewport.CurrentCamera = ESPViewportCam
 local ESPWorldModel = new("WorldModel", {Parent = ESPViewport})
 
 local PreviewESPOverlay = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 3, Parent = ESPPreviewFrame})
-local PreviewESPBox = new("Frame", {BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 3, Parent = PreviewESPOverlay})
-previewStroke = new("UIStroke", {Color = currentESPColor, Thickness = 2, Parent = PreviewESPBox})
-new("UIStroke", {Color = Glass.Black, Thickness = 4, Transparency = 0.5, Parent = PreviewESPBox})
-PreviewNameLabel = new("TextLabel", {
-    BackgroundTransparency = 1, Text = player.DisplayName, TextColor3 = currentESPColor, TextStrokeTransparency = 0,
-    TextStrokeColor3 = Glass.Black, FontFace = F.Bold, TextSize = 14, Visible = false, AnchorPoint = Vector2.new(0.5, 0.5),
-    Size = UDim2.fromOffset(200, 20), ZIndex = 3, Parent = PreviewESPOverlay,
+previewFill = new("Frame", {BackgroundColor3 = currentESPColor, BackgroundTransparency = 0.78, BorderSizePixel = 0, Visible = false, ZIndex = 2, Parent = PreviewESPOverlay})
+previewFillGrad = new("UIGradient", {
+    Rotation = 90,
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, currentESPColor),
+        ColorSequenceKeypoint.new(1, Color3.new(currentESPColor.R * 0.25, currentESPColor.G * 0.25, currentESPColor.B * 0.25)),
+    }),
+    Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.25),
+        NumberSequenceKeypoint.new(1, 0.8),
+    }),
+    Parent = previewFill,
 })
-local PreviewHPBarBg = new("Frame", {BackgroundColor3 = Glass.Black, BackgroundTransparency = 0.5, BorderSizePixel = 0, Visible = false, ZIndex = 3, Parent = PreviewESPOverlay})
-new("Frame", {BackgroundColor3 = Color3.fromRGB(0, 255, 0), BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 4, Parent = PreviewHPBarBg})
+local PreviewESPBox = new("Frame", {BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 3, Parent = PreviewESPOverlay})
+previewOutlineStroke = new("UIStroke", {Color = Glass.Black, Thickness = 4, Transparency = 0.5, Parent = PreviewESPBox})
+previewStroke = new("UIStroke", {Color = currentESPColor, Thickness = 2, Parent = PreviewESPBox})
+previewCorners = makeCornerSet(PreviewESPOverlay, 3, 2)
+PreviewNameLabel = new("TextLabel", {
+    BackgroundTransparency = 1, Text = player.DisplayName, TextColor3 = currentESPColor, TextStrokeTransparency = 0.15,
+    TextStrokeColor3 = Glass.Black, FontFace = F.Bold, TextSize = 13, Visible = false, AnchorPoint = Vector2.new(0.5, 1),
+    Size = UDim2.fromOffset(220, 18), ZIndex = 4, Parent = PreviewESPOverlay,
+})
+local PreviewHPBarBg = new("Frame", {BackgroundColor3 = Glass.Black, BackgroundTransparency = 0.4, BorderSizePixel = 0, Visible = false, ZIndex = 3, Parent = PreviewESPOverlay})
+corner(PreviewHPBarBg, 2)
+local PreviewHPBarFill = new("Frame", {
+    BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0,
+    Size = UDim2.fromScale(1, 1), Position = UDim2.fromScale(0, 1), AnchorPoint = Vector2.new(0, 1),
+    ZIndex = 4, Parent = PreviewHPBarBg,
+})
+corner(PreviewHPBarFill, 2)
+new("UIGradient", {Rotation = 90, Color = hpColorGradient(), Parent = PreviewHPBarFill})
+PreviewHPText = new("TextLabel", {
+    BackgroundTransparency = 1, Text = "100", TextColor3 = Color3.fromRGB(235, 255, 240),
+    TextStrokeTransparency = 0.25, TextStrokeColor3 = Glass.Black, FontFace = F.Semi, TextSize = 10,
+    Visible = false, AnchorPoint = Vector2.new(1, 0.5), Size = UDim2.fromOffset(30, 14),
+    TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 4, Parent = PreviewESPOverlay,
+})
 
 local hint = new("TextLabel", {
-    AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -12), Size = UDim2.fromOffset(190, 26),
-    Text = "Потяни, чтобы повернуть", FontFace = F.Medium, TextSize = 12, TextColor3 = Glass.Text, ZIndex = 4, Parent = ESPPreviewFrame,
+    AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -12), Size = UDim2.fromOffset(230, 26),
+    Text = "Тяни — поворот · Колесо — зум", FontFace = F.Medium, TextSize = 11, TextColor3 = Glass.Text, ZIndex = 5, Parent = ESPPreviewFrame,
 })
 liquid(hint, {radius = "full", transparency = 0.9, sheen = false, glint = false, lens = false})
 
 local ESPPreviewClone = nil
 local previewAngle = 180
+local previewZoom = 1.0
+local previewCenter = Vector3.new(0, 0, 0)
+local previewRadius = 4.0
+
+local function getModelVisualBounds(model)
+    local minV = Vector3.new(math.huge, math.huge, math.huge)
+    local maxV = Vector3.new(-math.huge, -math.huge, -math.huge)
+    for _, v in ipairs(model:GetDescendants()) do
+        if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" and v.Name ~= "ESP3DPreviewPart" and v.Transparency < 0.95 then
+            local cf, sz = v.CFrame, v.Size * 0.5
+            for xi = -1, 1, 2 do
+                for yi = -1, 1, 2 do
+                    for zi = -1, 1, 2 do
+                        local pt = cf:PointToWorldSpace(Vector3.new(sz.X * xi, sz.Y * yi, sz.Z * zi))
+                        minV = Vector3.new(math.min(minV.X, pt.X), math.min(minV.Y, pt.Y), math.min(minV.Z, pt.Z))
+                        maxV = Vector3.new(math.max(maxV.X, pt.X), math.max(maxV.Y, pt.Y), math.max(maxV.Z, pt.Z))
+                    end
+                end
+            end
+        end
+    end
+    if minV.X == math.huge then
+        local ok, cf, sz = pcall(function() return model:GetBoundingBox() end)
+        if ok then return cf.Position - sz * 0.5, cf.Position + sz * 0.5 end
+        return Vector3.new(-1, -2.5, -1), Vector3.new(1, 2.5, 1)
+    end
+    return minV, maxV
+end
+
+local function updateESPCamera()
+    local fov = math.rad(ESPViewportCam.FieldOfView)
+    local dist = (previewRadius / math.tan(fov * 0.5)) * 1.25 * previewZoom
+    ESPViewportCam.CFrame = CFrame.lookAt(previewCenter + Vector3.new(0, 0.25, dist), previewCenter)
+end
 
 local function CreateCharacterPreview()
     local char = player.Character
@@ -4029,42 +4225,104 @@ local function CreateCharacterPreview()
             ov.CastShadow = false
             ov.Massless = true
             pcall(function() ov.TextureID = "" end)
-            pcall(function() ov.Size = v.Size * 1.02 end)
+            pcall(function() ov.Size = v.Size * 1.03 end)
             ov.CFrame = v.CFrame
             ov.Parent = overlayFolder
             table.insert(PreviewOverlayParts, ov)
         end
     end
     clone:PivotTo(CFrame.Angles(0, math.rad(previewAngle), 0))
-    local focusPos = Vector3.new(0, 1.5, 0)
-    ESPViewportCam.CFrame = CFrame.lookAt(focusPos + Vector3.new(0, 0.5, 18), focusPos)
+    local minV, maxV = getModelVisualBounds(clone)
+    local size = maxV - minV
+    local center = (minV + maxV) * 0.5
+    -- сдвигаем модель так, чтобы её реальный визуальный центр был строго в (0, 0.25, 0)
+    local targetCenter = Vector3.new(0, 0.25, 0)
+    local shift = targetCenter - center
+    clone:PivotTo(clone:GetPivot() + shift)
+    previewCenter = targetCenter
+    previewRadius = math.max(size.Y * 0.55, size.X * 0.65, 2.2)
+    updateESPCamera()
     ESPPreviewClone = clone
 end
 
 local function UpdatePreviewESP()
     if (not espEnabled and not esp3DEnabled) or not ESPTab.Visible or not isOpen then
-        PreviewESPBox.Visible = false; PreviewNameLabel.Visible = false; PreviewHPBarBg.Visible = false
+        PreviewESPBox.Visible = false
+        previewFill.Visible = false
+        layoutCornerSet(previewCorners, 0, 0, 0, 0, currentESPColor, false, 2)
+        PreviewNameLabel.Visible = false
+        PreviewHPBarBg.Visible = false
+        PreviewHPText.Visible = false
         for _, p in ipairs(PreviewOverlayParts) do p.Transparency = 1 end
         return
     end
+    local showBox = espEnabled and not esp3DEnabled
     local w, h = ESPPreviewFrame.AbsoluteSize.X, ESPPreviewFrame.AbsoluteSize.Y
     local s = windowScale()
+    if s <= 0 then s = 1 end
     w, h = w / s, h / s
-    local boxW, boxH = math.min(w * 0.6, h * 0.42), h * 0.62
-    local x, y = (w - boxW) / 2, (h - boxH) / 2 + h * 0.02
-    local showBox = espEnabled and not esp3DEnabled
+
+    local x, y, boxW, boxH
+    if ESPPreviewClone and ESPPreviewClone.Parent then
+        local minV, maxV = getModelVisualBounds(ESPPreviewClone)
+        local sxMin, syMin, sxMax, syMax = math.huge, math.huge, -math.huge, -math.huge
+        local anyOn = false
+        local camCF = ESPViewportCam.CFrame
+        local tanHalfY = math.tan(math.rad(ESPViewportCam.FieldOfView * 0.5))
+        local aspect = w / math.max(h, 1)
+        for xi = 0, 1 do for yi = 0, 1 do for zi = 0, 1 do
+            local pt = Vector3.new(xi == 0 and minV.X or maxV.X, yi == 0 and minV.Y or maxV.Y, zi == 0 and minV.Z or maxV.Z)
+            local lp = camCF:PointToObjectSpace(pt)
+            if lp.Z < -0.1 then
+                anyOn = true
+                local ndcX = lp.X / (-lp.Z * tanHalfY * aspect)
+                local ndcY = lp.Y / (-lp.Z * tanHalfY)
+                local px = (ndcX * 0.5 + 0.5) * w
+                local py = (-ndcY * 0.5 + 0.5) * h
+                if px < sxMin then sxMin = px end
+                if px > sxMax then sxMax = px end
+                if py < syMin then syMin = py end
+                if py > syMax then syMax = py end
+            end
+        end end end
+        if anyOn then
+            local padX, padY = 8, 6
+            x, y = sxMin - padX, syMin - padY
+            boxW, boxH = math.max(sxMax - sxMin + padX * 2, 16), math.max(syMax - syMin + padY * 2, 24)
+        end
+    end
+    if not x then
+        boxW, boxH = math.min(w * 0.52, h * 0.36), h * 0.62
+        x, y = (w - boxW) / 2, (h - boxH) / 2 - h * 0.02
+    end
+
+    local isCorner = showBox and (espBoxStyle == "Corner")
+    local isFull = showBox and (espBoxStyle == "Full" or espBoxStyle == "Filled")
+    local isFilled = showBox and (espBoxStyle == "Filled")
+
     PreviewESPBox.Position = UDim2.fromOffset(x, y)
     PreviewESPBox.Size = UDim2.fromOffset(boxW, boxH)
-    PreviewESPBox.Visible = showBox
-    PreviewNameLabel.Position = UDim2.fromOffset(x + boxW / 2, y - 14)
+    PreviewESPBox.Visible = isFull
+    previewFill.Position = UDim2.fromOffset(x, y)
+    previewFill.Size = UDim2.fromOffset(boxW, boxH)
+    previewFill.Visible = isFilled
+    layoutCornerSet(previewCorners, x, y, boxW, boxH, currentESPColor, isCorner, 2)
+
+    PreviewNameLabel.Position = UDim2.fromOffset(x + boxW / 2, y - 4)
+    PreviewNameLabel.Text = player.DisplayName .. "  [12m]"
     PreviewNameLabel.Visible = showBox
+
     PreviewHPBarBg.Visible = showBox and espHPEnabled
-    for _, p in ipairs(PreviewOverlayParts) do
-        p.Transparency = esp3DEnabled and 0.55 or 1
-    end
+    PreviewHPText.Visible = showBox and espHPEnabled and espShowHPText
     if showBox and espHPEnabled then
         PreviewHPBarBg.Position = UDim2.fromOffset(x - 7, y)
         PreviewHPBarBg.Size = UDim2.fromOffset(3, boxH)
+        PreviewHPBarFill.Size = UDim2.fromScale(1, 0.85)
+        PreviewHPText.Text = "85"
+        PreviewHPText.Position = UDim2.fromOffset(x - 11, y + boxH * 0.15)
+    end
+    for _, p in ipairs(PreviewOverlayParts) do
+        p.Transparency = esp3DEnabled and math.clamp(esp3DFillTrans, 0, 0.98) or 1
     end
 end
 connect(RunService.RenderStepped, function() if not ScriptUnloaded then UpdatePreviewESP() end end)
@@ -4080,10 +4338,20 @@ do
     connect(UserInputService.InputChanged, function(i)
         if rotating and isMove(i) then
             local x = pointerPos(i).X
-            previewAngle = previewAngle + (x - lastX) * 0.5
+            previewAngle = previewAngle + (x - lastX) * 0.55
             lastX = x
             if ESPPreviewClone and ESPPreviewClone.Parent then
                 ESPPreviewClone:PivotTo(CFrame.Angles(0, math.rad(previewAngle), 0))
+                local minV, maxV = getModelVisualBounds(ESPPreviewClone)
+                local center = (minV + maxV) * 0.5
+                ESPPreviewClone:PivotTo(ESPPreviewClone:GetPivot() + (previewCenter - center))
+            end
+        elseif i.UserInputType == Enum.UserInputType.MouseWheel and ESPTab.Visible and isOpen then
+            local mp = pointerPos(i)
+            local ap, as = ESPPreviewFrame.AbsolutePosition, ESPPreviewFrame.AbsoluteSize
+            if mp.X >= ap.X and mp.X <= ap.X + as.X and mp.Y >= ap.Y and mp.Y <= ap.Y + as.Y then
+                previewZoom = math.clamp(previewZoom - i.Position.Z * 0.08, 0.65, 1.8)
+                updateESPCamera()
             end
         end
     end)
@@ -4126,22 +4394,45 @@ local function CreateESPForModel(model)
     d.highlight = new("Highlight", {
         Name = "ESP3D", Adornee = model, Parent = model, Enabled = false,
         FillColor = currentESPColor, OutlineColor = currentESPColor,
-        FillTransparency = 0.55, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+        FillTransparency = esp3DFillTrans, OutlineTransparency = esp3DOutlineTrans, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+    })
+    d.fill = new("Frame", {Name = "ESPFill", BackgroundColor3 = currentESPColor, BackgroundTransparency = 0.78, BorderSizePixel = 0, Visible = false, ZIndex = 0, Parent = sg})
+    d.fillGrad = new("UIGradient", {
+        Rotation = 90,
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, currentESPColor),
+            ColorSequenceKeypoint.new(1, Color3.new(currentESPColor.R * 0.25, currentESPColor.G * 0.25, currentESPColor.B * 0.25)),
+        }),
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.25),
+            NumberSequenceKeypoint.new(1, 0.8),
+        }),
+        Parent = d.fill,
     })
     d.box = new("Frame", {Name = "ESPBox", BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 1, Parent = sg})
-    d.stroke = new("UIStroke", {Color = currentESPColor, Thickness = 2, Parent = d.box})
     new("UIStroke", {Color = Glass.Black, Thickness = 4, Transparency = 0.5, Parent = d.box})
+    d.stroke = new("UIStroke", {Color = currentESPColor, Thickness = 2, Parent = d.box})
+    d.corners = makeCornerSet(sg, 1, 2)
     d.nameLabel = new("TextLabel", {
-        Name = "ESPName", BackgroundTransparency = 1, TextColor3 = currentESPColor, TextStrokeTransparency = 0,
-        TextStrokeColor3 = Glass.Black, FontFace = F.Bold, TextSize = 14, ZIndex = 2,
+        Name = "ESPName", BackgroundTransparency = 1, TextColor3 = currentESPColor, TextStrokeTransparency = 0.15,
+        TextStrokeColor3 = Glass.Black, FontFace = F.Bold, TextSize = 14, ZIndex = 3,
         Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 20), Parent = sg,
     })
     local plr = Players:GetPlayerFromCharacter(model)
     d.baseName = plr and plr.DisplayName or model.Name
-    d.hpBarBg = new("Frame", {Name = "HPBarBg", BackgroundColor3 = Glass.Black, BackgroundTransparency = 0.5, BorderSizePixel = 0, Visible = false, ZIndex = 1, Parent = sg})
+    d.hpBarBg = new("Frame", {Name = "HPBarBg", BackgroundColor3 = Glass.Black, BackgroundTransparency = 0.4, BorderSizePixel = 0, Visible = false, ZIndex = 2, Parent = sg})
+    corner(d.hpBarBg, 2)
     d.hpBarFill = new("Frame", {
-        BackgroundColor3 = Color3.fromRGB(0, 255, 0), BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
-        Position = UDim2.fromScale(0, 1), AnchorPoint = Vector2.new(0, 1), ZIndex = 2, Parent = d.hpBarBg,
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
+        Position = UDim2.fromScale(0, 1), AnchorPoint = Vector2.new(0, 1), ZIndex = 3, Parent = d.hpBarBg,
+    })
+    corner(d.hpBarFill, 2)
+    new("UIGradient", {Rotation = 90, Color = hpColorGradient(), Parent = d.hpBarFill})
+    d.hpText = new("TextLabel", {
+        Name = "HPText", BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(235, 255, 240),
+        TextStrokeTransparency = 0.25, TextStrokeColor3 = Glass.Black, FontFace = F.Semi, TextSize = 10,
+        Visible = false, AnchorPoint = Vector2.new(1, 0.5), Size = UDim2.fromOffset(30, 14),
+        TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 3, Parent = sg,
     })
     activeESPs[model] = d
 end
@@ -4197,8 +4488,16 @@ local function updateESP(model, d)
     d.pn.sg.Enabled = espEnabled and not esp3DEnabled
 
     local bx = (W - bw) / 2
+    local isCorner = (espBoxStyle == "Corner")
+    local isFull = (espBoxStyle == "Full" or espBoxStyle == "Filled")
+    local isFilled = (espBoxStyle == "Filled")
     d.box.Position = UDim2.fromOffset(bx, ESP_TOP)
     d.box.Size = UDim2.fromOffset(bw, bh)
+    d.box.Visible = isFull
+    d.fill.Position = UDim2.fromOffset(bx, ESP_TOP)
+    d.fill.Size = UDim2.fromOffset(bw, bh)
+    d.fill.Visible = isFilled
+    layoutCornerSet(d.corners, bx, ESP_TOP, bw, bh, currentESPColor, isCorner, 2)
 
     local dist = 0
     local myChar = player.Character
@@ -4211,16 +4510,23 @@ local function updateESP(model, d)
         d.hpBarBg.Position = UDim2.fromOffset(bx - 7, ESP_TOP)
         d.hpBarBg.Size = UDim2.fromOffset(3, bh)
         d.hpBarFill.Size = UDim2.fromScale(1, hp)
-        if hp > 0.5 then
-            d.hpBarFill.BackgroundColor3 = Color3.fromRGB(math.floor(255 * (1 - (hp - 0.5) * 2)), 255, 0)
-        else
-            d.hpBarFill.BackgroundColor3 = Color3.fromRGB(255, math.floor(255 * hp * 2), 0)
-        end
         d.hpBarBg.Visible = true
+        if espShowHPText then
+            d.hpText.Text = tostring(math.floor(hum.Health + 0.5))
+            d.hpText.Position = UDim2.fromOffset(bx - 11, ESP_TOP + bh * (1 - hp))
+            d.hpText.Visible = true
+        else
+            d.hpText.Visible = false
+        end
     else
         d.hpBarBg.Visible = false
+        d.hpText.Visible = false
     end
-    if d.highlight then d.highlight.Enabled = esp3DEnabled end
+    if d.highlight then
+        d.highlight.Enabled = esp3DEnabled
+        d.highlight.FillTransparency = esp3DFillTrans
+        d.highlight.OutlineTransparency = esp3DOutlineTrans
+    end
 end
 
 local ESP_BIND = "WC_ESP_" .. tostring(math.random(1, 1e6))
@@ -5551,7 +5857,8 @@ do (function()
             end
             if not changed then break end
         end
-        -- аксессуары без сварки цепляем по одноимённым аттачментам
+        -- аксессуары (волосы, шляпы и т.д.) всегда пере-привязываем по одноимённым аттачментам
+        -- к уже выставленным в позу покоя частям тела, чтобы они не отлетали от головы
         local bodyAtt = {}
         for _, d in ipairs(m:GetDescendants()) do
             if d:IsA("Attachment") and d.Parent and d.Parent:IsA("BasePart") and placed[d.Parent] and not d.Parent:FindFirstAncestorOfClass("Accessory") then
@@ -5559,11 +5866,23 @@ do (function()
             end
         end
         for _, acc in ipairs(m:GetChildren()) do
-            local h = acc:IsA("Accessory") and acc:FindFirstChild("Handle")
-            if h and not placed[h] then
-                for _, a in ipairs(h:GetChildren()) do
-                    local b = a:IsA("Attachment") and bodyAtt[a.Name]
-                    if b then h.CFrame = b.Parent.CFrame * b.CFrame * a.CFrame:Inverse(); placed[h] = true; break end
+            if acc:IsA("Accessory") then
+                local h = acc:FindFirstChild("Handle")
+                if h and h:IsA("BasePart") then
+                    local attached = false
+                    for _, a in ipairs(h:GetChildren()) do
+                        local b = a:IsA("Attachment") and bodyAtt[a.Name]
+                        if b then
+                            h.CFrame = b.Parent.CFrame * b.CFrame * a.CFrame:Inverse()
+                            placed[h] = true
+                            attached = true
+                            break
+                        end
+                    end
+                    if not attached and not placed[h] then
+                        local head = m:FindFirstChild("Head")
+                        if head then h.CFrame = head.CFrame; placed[h] = true end
+                    end
                 end
             end
         end
@@ -5754,15 +6073,18 @@ do (function()
     makeSection(CosmeticsScroll, "КОСМЕТИКА  ·  " .. #Cos.list .. " ПРЕДМЕТОВ")
 
     -- ---------- большое превью ----------
-    local FP = {def = nil, R = nil, model = nil, root = CFrame.identity, yaw = 0.5, pitch = -0.18, center = Vector3.zero, radius = 4, dragging = false, ctx = nil}
+    local FP = {def = nil, R = nil, model = nil, root = CFrame.identity, yaw = 0.5, pitch = -0.18, zoom = 1.0, center = Vector3.zero, radius = 4, dragging = false, ctx = nil}
     local feat = new("Frame", {Size = UDim2.new(1, -4, 0, 260), LayoutOrder = nextOrder(), Parent = CosmeticsScroll})
     soft(feat, {radius = 20, transparency = 0.95})
     local pv = new("Frame", {Position = UDim2.fromOffset(10, 10), Size = UDim2.new(0.56, -10, 1, -20), ClipsDescendants = true, ZIndex = 2, Parent = feat})
     soft(pv, {radius = 16, transparency = 0.965, sheen = false})
-    new("UIGradient", {Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(120, 130, 170)), Parent = pv})
+    new("UIGradient", {Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(220, 230, 255), Color3.fromRGB(65, 72, 108)), Parent = pv})
     local vp = new("ViewportFrame", {
-        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Ambient = Color3.fromRGB(165, 170, 190),
-        LightColor = Glass.White, LightDirection = Vector3.new(-0.4, -1, -0.7), ZIndex = 3, Parent = pv,
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        Ambient = Color3.fromRGB(150, 160, 190),
+        LightColor = Color3.fromRGB(255, 248, 238),
+        LightDirection = Vector3.new(-0.55, -0.85, -0.65),
+        ZIndex = 3, Parent = pv,
     })
     local cam = new("Camera", {FieldOfView = FOV, Parent = vp})
     vp.CurrentCamera = cam
@@ -5805,7 +6127,7 @@ do (function()
     offAll.MouseButton1Click:Connect(guarded(function() Cos.unequipAll(); SFX.play("off") end))
 
     local function updateCam()
-        cam.CFrame = Cos.cameraCF(FP.center, FP.radius, FP.yaw, FP.pitch, FOV)
+        cam.CFrame = Cos.cameraCF(FP.center, FP.radius * (FP.zoom or 1.0), FP.yaw, FP.pitch, FOV)
     end
     local function showFeatured(def, keepCam)
         if FP.model then FP.model:Destroy(); FP.model = nil end
@@ -5836,6 +6158,15 @@ do (function()
         if isPress(i) then FP.dragging = true; UI.dragLock = true; FP.last = pointerPos(i) end
     end)
     connect(UserInputService.InputChanged, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseWheel and CosmeticsTab.Visible and isOpen then
+            local mp = pointerPos(i)
+            local ap, as = pv.AbsolutePosition, pv.AbsoluteSize
+            if mp.X >= ap.X and mp.X <= ap.X + as.X and mp.Y >= ap.Y and mp.Y <= ap.Y + as.Y then
+                FP.zoom = math.clamp((FP.zoom or 1.0) - i.Position.Z * 0.08, 0.6, 1.8)
+                updateCam()
+            end
+            return
+        end
         if not FP.dragging or not isMove(i) then return end
         local cur = pointerPos(i)
         local d = cur - FP.last
