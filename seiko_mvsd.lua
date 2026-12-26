@@ -8532,10 +8532,6 @@ do (function()
     M.nativeStatus = nativeLbl
 
     local function getAimCursorPos()
-        local vp = camera and camera.ViewportSize or Vector2.new(1920, 1080)
-        if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
-            return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-        end
         return UserInputService:GetMouseLocation()
     end
 
@@ -8716,7 +8712,7 @@ do (function()
         local cursorPos = getAimCursorPos()
         if M.fovCircle then
             M.fovCircle.Position = UDim2.fromOffset(cursorPos.X, cursorPos.Y)
-            M.fovCircle.Visible = State.MvsdAimbot and State.MvsdFovCheck and not isOpen
+            M.fovCircle.Visible = State.MvsdAimbot and State.MvsdFovCheck
         end
         if M.nativeStatus then
             M.nativeStatus.Position = UDim2.fromOffset(cursorPos.X, cursorPos.Y + 145)

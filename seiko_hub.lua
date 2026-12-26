@@ -853,7 +853,12 @@ local function buildGames(content)
             btn.Text = "Загрузка…"
             task.spawn(function()
                 local src = info.Script:find("^https?://") and info.Script or (CONFIG.ScriptBase .. info.Script)
-                local ok, err = pcall(function() loadstring(game:HttpGet(src), "@" .. info.Name)() end)
+                local sep = src:find("?", 1, true) and "&" or "?"
+                local ok, err = pcall(function()
+                    local fn, compErr = loadstring(game:HttpGet(src .. sep .. "t=" .. tostring(os.time())), "@" .. info.Name)
+                    assert(fn, tostring(compErr or "compile error"))
+                    fn()
+                end)
                 if btn.Parent then btn.Text = ok and "Запущено" or "Ошибка" end
                 if not ok then warn("[Seiko Hub] " .. info.Name .. ": " .. tostring(err)) end
             end)
