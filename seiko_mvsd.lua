@@ -166,9 +166,10 @@ local State = {
     EspEnabled = false, EspNameEnabled = false, EspDistEnabled = false, EspHpEnabled = false, Esp3DEnabled = false,
     EspBoxStyle = "Corner", EspShowHPText = false, Esp3DFillTrans = 0.55, Esp3DOutlineTrans = 0,
     OptimizeEnabled = false, OptShadows = true, OptEffects = true, OptTerrain = true,
-    MvsdAimbot = false, MvsdRaycast = false, MvsdFovCheck = false, MvsdSwitchWeapons = true,
+    MvsdAimbot = false, MvsdAimMode = "Всегда", MvsdAimPart = "Head", MvsdTriggerbot = false, MvsdTriggerDelay = 0.02,
+    MvsdRaycast = false, MvsdFovCheck = false, MvsdSwitchWeapons = true,
     MvsdNativeUI = false, MvsdDeviation = false, MvsdMaxDist = 546, MvsdMaxVel = 200,
-    MvsdVisParts = 4, MvsdReactTime = 0.01, MvsdActionTime = 0.32, MvsdEquipTime = 0.3,
+    MvsdVisParts = 1, MvsdReactTime = 0.01, MvsdActionTime = 0.32, MvsdEquipTime = 0.3,
     MvsdBaseDev = 2.05, MvsdDistFactor = 2, MvsdVelFactor = 2, MvsdAccBuildup = 0.13, MvsdMinDev = 1,
     MvsdEsp = false, MvsdEspTeam = true, MvsdEspTracers = false,
     MvsdLoopKnife = false, MvsdLoopGun = false, MvsdAutoShoot = false, MvsdShootDelay = 0.12,
@@ -7732,6 +7733,9 @@ do (function()
         lastAutoShoot = 0,
         lastEquipCheck = 0,
         accuracyTimer = 0,
+        trigTarget = nil,
+        trigStartTime = 0,
+        lastTrigShot = 0,
         fovCircle = nil,
         nativeStatus = nil,
         tracerFallbackGui = nil,
@@ -7743,27 +7747,35 @@ do (function()
         if not rem then return nil end
         return {
             folder = rem,
-            shootGun = rem:FindFirstChild("ShootGun"),
+            shootGun = rem:FindFirstChild("ShootGun") or rem:FindFirstChild("Shoot"),
             throwStart = rem:FindFirstChild("ThrowStart"),
             throwHit = rem:FindFirstChild("ThrowHit"),
         }
+    end
+
+    local function isMatchingTool(c, animName)
+        if not c:IsA("Tool") then return false end
+        if c:GetAttribute("EquipAnimation") == animName then return true end
+        local low = c.Name:lower()
+        if animName == "Gun_Equip" then
+            return c:FindFirstChild("Muzzle", true) ~= nil or low:find("gun") ~= nil or low:find("revolver") ~= nil or low:find("sheriff") ~= nil
+        elseif animName == "Knife_Equip" then
+            return c:FindFirstChild("RightHandle") ~= nil or c:GetAttribute("ThrowSpeed") ~= nil or low:find("knife") ~= nil or low:find("blade") ~= nil
+        end
+        return false
     end
 
     local function getToolByAnim(animName)
         local char = player.Character
         if char then
             for _, c in ipairs(char:GetChildren()) do
-                if c:IsA("Tool") and c:GetAttribute("EquipAnimation") == animName then
-                    return c, true
-                end
+                if isMatchingTool(c, animName) then return c, true end
             end
         end
         local bp = player:FindFirstChildOfClass("Backpack")
         if bp then
             for _, c in ipairs(bp:GetChildren()) do
-                if c:IsA("Tool") and c:GetAttribute("EquipAnimation") == animName then
-                    return c, false
-                end
+                if isMatchingTool(c, animName) then return c, false end
             end
         end
         return nil, false
@@ -7813,21 +7825,32 @@ do (function()
         local myChar = player.Character
         local params = RaycastParams.new()
         params.FilterType = Enum.RaycastFilterType.Exclude
+        params.IgnoreWater = true
         local ignore = {}
         if myChar then table.insert(ignore, myChar) end
         params.FilterDescendantsInstances = ignore
         local dir = targetPos - originPos
         if dir.Magnitude <= 0.05 then return true end
-        local res = Workspace:Raycast(originPos, dir, params)
-        if not res then return true end
-        return res.Instance and targetChar and res.Instance:IsDescendantOf(targetChar)
+        for _ = 1, 6 do
+            local res = Workspace:Raycast(originPos, dir, params)
+            if not res then return true end
+            if res.Instance and targetChar and res.Instance:IsDescendantOf(targetChar) then return true end
+            -- пропускаем невидимые неколлизионные зоны/триггеры
+            if res.Instance and res.Instance:IsA("BasePart") and not res.Instance.CanCollide and res.Instance.Transparency >= 0.9 then
+                table.insert(ignore, res.Instance)
+                params.FilterDescendantsInstances = ignore
+            else
+                return false
+            end
+        end
+        return false
     end
 
     local function fireGunAt(targetPart, aimPos)
         local gun, equipped = getToolByAnim("Gun_Equip")
         if not gun then return false end
         if not equipped then
-            if State.MvsdSwitchWeapons or State.MvsdLoopGun or State.MvsdAutoShoot then
+            if State.MvsdSwitchWeapons or State.MvsdLoopGun or State.MvsdAutoShoot or State.MvsdTriggerbot then
                 equipTool(gun)
             else
                 return false
@@ -7846,6 +7869,7 @@ do (function()
         if not rem or not rem.shootGun then return false end
 
         local hitPos = aimPos or targetPart.Position
+        pcall(function() gun:Activate() end)
         -- проигрываем звук и визуал выстрела (как в PROTO #48)
         pcall(function()
             local animFolder = ReplicatedStorage:FindFirstChild("Animations")
@@ -7966,18 +7990,29 @@ do (function()
     local pageHitboxes = addSubTab("Hitboxes")
     local pagePlayer   = addSubTab("Player")
 
-    -- ===================== 1. AIMBOT =====================
+    -- ===================== 1. AIMBOT + TRIGGERBOT =====================
     makeSection(pageAimbot, "AIMBOT")
-    createCard(pageAimbot, {title = "Aimbot", desc = "Авто-наводка на видимых противников", key = "MvsdAimbot",
+    createCard(pageAimbot, {title = "Aimbot", desc = "Авто-наводка камеры на видимых противников", key = "MvsdAimbot",
         onToggle = function(s)
             M.aimTarget = nil
             if M.fovCircle then M.fovCircle.Visible = s and State.MvsdFovCheck end
             if M.nativeStatus then M.nativeStatus.Visible = s and State.MvsdNativeUI end
         end})
 
+    do
+        local tbCard = makeBoxCard(pageAimbot, "Triggerbot (Триггер)")
+        makeToggle(tbCard, "Triggerbot", State.MvsdTriggerbot, function(v)
+            State.MvsdTriggerbot = v
+            M.trigTarget = nil
+        end)
+        makeSlider(tbCard, "Trigger Delay", 0, 0.5, State.MvsdTriggerDelay, function(v) State.MvsdTriggerDelay = v end, 2)
+    end
+
     makeSection(pageAimbot, "SETTINGS")
     do
         local sc = makeBoxCard(pageAimbot)
+        makeSegmented(sc, "Режим наводки", {"Всегда", "ПКМ", "ЛКМ"}, State.MvsdAimMode, function(opt) State.MvsdAimMode = opt end)
+        makeSegmented(sc, "Часть тела", {"Head", "Torso", "Closest"}, State.MvsdAimPart, function(opt) State.MvsdAimPart = opt end)
         makeToggle(sc, "Native Raycast Method", State.MvsdRaycast, function(v) State.MvsdRaycast = v end)
         makeToggle(sc, "FOV Check", State.MvsdFovCheck, function(v)
             State.MvsdFovCheck = v
@@ -8496,7 +8531,14 @@ do (function()
     M.nativeStatus = nativeLbl
 
     -- ---------- главный цикл MVSD ----------
-    local BODY_CHECK_PARTS = {"Head", "UpperTorso", "LowerTorso", "Torso", "HumanoidRootPart", "Left Arm", "Right Arm", "LeftUpperArm", "RightUpperArm"}
+    local BODY_CHECK_PARTS = {
+        "Head", "UpperTorso", "LowerTorso", "Torso", "HumanoidRootPart",
+        "Left Arm", "Right Arm", "Left Leg", "Right Leg",
+        "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot",
+    }
 
     local function pickAimbotTarget()
         local myChar = player.Character
@@ -8519,11 +8561,22 @@ do (function()
                     local fovDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
                     if (not State.MvsdFovCheck) or (onScreen and fovDist <= 130) then
                         local visCount, prefPart = 0, nil
+                        local bestPartScreen = math.huge
                         for _, pname in ipairs(BODY_CHECK_PARTS) do
                             local part = char:FindFirstChild(pname)
                             if part and part:IsA("BasePart") and isVisiblePoint(origin, part.Position, char) then
                                 visCount += 1
-                                if not prefPart or pname == "Head" then prefPart = part end
+                                if State.MvsdAimPart == "Head" then
+                                    if not prefPart or pname == "Head" then prefPart = part end
+                                elseif State.MvsdAimPart == "Torso" then
+                                    if not prefPart or pname == "UpperTorso" or pname == "Torso" or pname == "HumanoidRootPart" then
+                                        if not (prefPart and (prefPart.Name == "UpperTorso" or prefPart.Name == "Torso")) then prefPart = part end
+                                    end
+                                else
+                                    local psp = camera:WorldToViewportPoint(part.Position)
+                                    local pd = (Vector2.new(psp.X, psp.Y) - center).Magnitude
+                                    if pd < bestPartScreen then bestPartScreen = pd; prefPart = part end
+                                end
                             end
                         end
                         if visCount >= State.MvsdVisParts and prefPart then
@@ -8539,13 +8592,17 @@ do (function()
         return bestPlr, bestPart, bestDist
     end
 
-    local aimMouseDown = false
-    connect(UserInputService.InputBegan, function(i, gp)
-        if not gp and i.UserInputType == Enum.UserInputType.MouseButton1 then aimMouseDown = true end
-    end)
-    connect(UserInputService.InputEnded, function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 then aimMouseDown = false end
-    end)
+    local function findEnemyFromInstance(inst)
+        local cur = inst
+        while cur and cur ~= Workspace do
+            if cur:IsA("Model") then
+                local plr = Players:GetPlayerFromCharacter(cur)
+                if plr then return plr, cur end
+            end
+            cur = cur.Parent
+        end
+        return nil, nil
+    end
 
     connect(RunService.RenderStepped, function(dt)
         if ScriptUnloaded then return end
@@ -8621,9 +8678,15 @@ do (function()
             end
         end
 
-        -- 3. Aimbot + Auto Shoot + Loop Kill All
-        if State.MvsdAimbot then
+        -- 3. Aimbot + Triggerbot + Auto Shoot
+        if State.MvsdAimbot and not isOpen then
             local now = os.clock()
+            local lmbDown = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+            local rmbDown = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+            local aimActive = (State.MvsdAimMode == "Всегда")
+                or (State.MvsdAimMode == "ПКМ" and rmbDown)
+                or (State.MvsdAimMode == "ЛКМ" and lmbDown)
+
             local tPlr, tPart, tDist = pickAimbotTarget()
             if tPlr ~= M.aimTarget then
                 M.aimTarget = tPlr
@@ -8636,7 +8699,7 @@ do (function()
                 M.nativeStatus.Visible = State.MvsdNativeUI
                 M.nativeStatus.Text = tPlr and ("Aimbot: " .. tPlr.DisplayName .. " [" .. math.floor(tDist) .. "m]") or "Aimbot: ожидание цели"
             end
-            if tPlr and tPart and camera then
+            if aimActive and tPlr and tPart and camera then
                 local aimPos = tPart.Position
                 if State.MvsdDeviation then
                     local vel = (tPlr.Character and tPlr.Character:FindFirstChild("HumanoidRootPart") and tPlr.Character.HumanoidRootPart.AssemblyLinearVelocity.Magnitude) or 0
@@ -8650,16 +8713,50 @@ do (function()
                     local g, eq = getToolByAnim("Gun_Equip")
                     if g and not eq then equipTool(g) end
                 end
+                -- Реальная наводка камеры на цель!
+                camera.CFrame = CFrame.lookAt(camera.CFrame.Position, aimPos)
+
                 local ready = (now - M.aimStartTime) >= State.MvsdReactTime and (now - M.lastShot) >= State.MvsdActionTime
-                if ready then
+                if ready and (lmbDown or State.MvsdTriggerbot or State.MvsdAutoShoot) then
                     local gun, eq = getToolByAnim("Gun_Equip")
                     if gun and (eq or State.MvsdSwitchWeapons) then
-                        if aimMouseDown or State.MvsdAutoShoot then
-                            M.lastShot = now
-                            camera.CFrame = CFrame.lookAt(camera.CFrame.Position, aimPos)
-                            fireGunAt(tPart, aimPos)
-                        end
+                        M.lastShot = now
+                        fireGunAt(tPart, aimPos)
                     end
+                end
+            end
+        elseif M.nativeStatus then
+            M.nativeStatus.Visible = false
+        end
+
+        -- Triggerbot (стреляет сам при наведении прицела на врага, работает и без Aimbot!)
+        if State.MvsdTriggerbot and not isOpen and camera then
+            local now = os.clock()
+            local vp = camera.ViewportSize
+            local ray = camera:ViewportPointToRay(vp.X * 0.5, vp.Y * 0.5)
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.IgnoreWater = true
+            local ignore = {}
+            if player.Character then table.insert(ignore, player.Character) end
+            params.FilterDescendantsInstances = ignore
+            local res = Workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+            local hitPlr = nil
+            if res and res.Instance then
+                local cand = findEnemyFromInstance(res.Instance)
+                if cand and isValidEnemy(cand) then
+                    hitPlr = cand
+                end
+            end
+            if hitPlr ~= M.trigTarget then
+                M.trigTarget = hitPlr
+                M.trigStartTime = now
+            end
+            if hitPlr and res and res.Instance and (now - M.trigStartTime) >= State.MvsdTriggerDelay and (now - M.lastTrigShot) >= State.MvsdActionTime then
+                local gun, eq = getToolByAnim("Gun_Equip")
+                if gun and (eq or State.MvsdSwitchWeapons) then
+                    M.lastTrigShot = now
+                    fireGunAt(res.Instance, res.Position)
                 end
             end
         end
@@ -8742,6 +8839,7 @@ do (function()
         State.MvsdLoopGun = false
         State.MvsdAutoShoot = false
         State.MvsdAimbot = false
+        State.MvsdTriggerbot = false
         State.MvsdSpin = false
         State.MvsdAutoFarm = false
         pcall(clearAllMvsdEsp)
