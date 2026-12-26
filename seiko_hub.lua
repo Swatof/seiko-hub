@@ -20,7 +20,7 @@ local CONFIG = {
         Power     = "power.png",
         Arrow     = "arrow.png",
     },
-    CacheVersion = "1",
+    CacheVersion = "2",
     ToggleKey    = Enum.KeyCode.RightShift,
     MinLoadTime  = 2.6,
 
@@ -31,7 +31,7 @@ local CONFIG = {
         {
             Name = "Seiko Hub Visuals", Places = {},
             Script = "seiko_visuals.lua",
-            Image = "logo.jpg", Fit = true,
+            Image = "visuals_card.png",
         },
         {
             Name = "Seiko Hub + Blockcraft", Places = { 136169205786617 },

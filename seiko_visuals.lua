@@ -94,15 +94,17 @@ local LOGO_URL = SEIKO_BASE .. "logo.jpg"
 local LOGO_FILE = "SeikoHubAssets/logo.png"
 local logoAsset = LoadCustomAsset(LOGO_URL, LOGO_FILE)
 
+local ASSET_VER = "2"
 local AvatarURLs = {
-    SEIKO_BASE .. "avatars/avatar_1.jpg",
+    SEIKO_BASE .. "avatars/avatar_1.jpg?v=" .. ASSET_VER,
     SEIKO_BASE .. "avatars/avatar_2.png",
     SEIKO_BASE .. "avatars/avatar_3.jpg",
     SEIKO_BASE .. "avatars/avatar_4.jpg",
 }
 local LoadedAvatars = {}
 for i, url in ipairs(AvatarURLs) do
-    LoadedAvatars[i] = LoadCustomAsset(url, "SeikoHubAssets/avatar_" .. i .. ".png")
+    local fname = (i == 1) and ("SeikoHubAssets/avatar_1_v" .. ASSET_VER .. ".png") or ("SeikoHubAssets/avatar_" .. i .. ".png")
+    LoadedAvatars[i] = LoadCustomAsset(url, fname)
 end
 local defaultAvatarAsset = LoadedAvatars[1]
 
