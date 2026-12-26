@@ -38,6 +38,8 @@ local Lighting = game:GetService("Lighting")
 local Stats = game:GetService("Stats")
 local StarterGui = game:GetService("StarterGui")
 local SoundService = game:GetService("SoundService")
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CoreGui = game:GetService("CoreGui")
 local ContentProvider = game:GetService("ContentProvider")
 
@@ -166,7 +168,20 @@ local State = {
     EspEnabled = false, EspNameEnabled = false, EspDistEnabled = false, EspHpEnabled = false, Esp3DEnabled = false,
     EspBoxStyle = "Corner", EspShowHPText = false, Esp3DFillTrans = 0.55, Esp3DOutlineTrans = 0,
     OptimizeEnabled = false, OptShadows = true, OptEffects = true, OptTerrain = true,
+    MvsdAimbot = false, MvsdRaycast = false, MvsdFovCheck = false, MvsdSwitchWeapons = true,
+    MvsdNativeUI = false, MvsdDeviation = false, MvsdMaxDist = 546, MvsdMaxVel = 200,
+    MvsdVisParts = 4, MvsdReactTime = 0.01, MvsdActionTime = 0.32, MvsdEquipTime = 0.3,
+    MvsdBaseDev = 2.05, MvsdDistFactor = 2, MvsdVelFactor = 2, MvsdAccBuildup = 0.13, MvsdMinDev = 1,
+    MvsdEsp = false, MvsdEspTeam = true, MvsdEspTracers = false,
+    MvsdLoopKnife = false, MvsdLoopGun = false, MvsdAutoShoot = false, MvsdShootDelay = 0.12,
+    MvsdAutoFarm = false,
+    MvsdHitbox = false, MvsdShowHitbox = false, MvsdHitboxSize = 28, MvsdHitboxTrans = 0.4,
+    MvsdCooldown = false, MvsdCooldownVal = 0, MvsdSpin = false, MvsdSpinSpeed = 100,
+    MvsdSpeed = false, MvsdSpeedVal = 16, MvsdSpeedMode = "Normal",
+    MvsdJump = false, MvsdJumpVal = 50, MvsdFov = 70, MvsdBhop = false, MvsdAntiStun = false,
+    MvsdRequireMatch = false,
 }
+local MvsdCleanup = nil
 -- ================= НАСТРОЙКИ И КОНФИГИ =================
 -- settings.json — глобальные настройки (клавиша меню, автозагрузка);
 -- configs/<имя>.json — снимки State (визуалы, движение, косметика, ESP).
@@ -7702,26 +7717,1064 @@ end
 
 -- ================= ВКЛАДКА ИГРА: MVSD =================
 do
-    local GameScroll = makeScrollPage(GameTab)
-    makeSection(GameScroll, "MVSD  ·  ШЕРИФЫ ПРОТИВ УБИЙЦ")
+    local M = {
+        hitboxColor = Color3.fromRGB(255, 45, 55),
+        emoteKey = Enum.KeyCode.X,
+        capturingEmoteKey = false,
+        espEntries = {},
+        hitboxOrig = {},
+        emotes = {},
+        emoteNames = {"--"},
+        selectedEmote = nil,
+        emoteTrack = nil,
+        aimTarget = nil,
+        aimStartTime = 0,
+        lastShot = 0,
+        lastAutoShoot = 0,
+        lastEquipCheck = 0,
+        accuracyTimer = 0,
+        fovCircle = nil,
+        nativeStatus = nil,
+        tracerFallbackGui = nil,
+    }
 
-    local banner = new("Frame", {Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nextOrder(), Parent = GameScroll})
-    soft(banner, {radius = 18, transparency = 0.94})
-    new("UIPadding", {PaddingTop = UDim.new(0, 14), PaddingBottom = UDim.new(0, 14), PaddingLeft = UDim.new(0, 16), PaddingRight = UDim.new(0, 16), Parent = banner})
-    new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = banner})
-    new("TextLabel", {
-        Text = "Seiko Hub + MVSD", FontFace = F.Bold, TextSize = 17, TextColor3 = Glass.Text,
-        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), TextXAlignment = Enum.TextXAlignment.Left,
-        LayoutOrder = nextOrder(), ZIndex = 2, Parent = banner,
-    })
-    new("TextLabel", {
-        Text = "Вкладка готова под функции режима. Все новые визуалы, раздельный ESP, Cosmetics и FPS Boost уже перенесены из основного скрипта.",
-        FontFace = F.Regular, TextSize = 13, TextColor3 = Glass.TextDim, TextWrapped = true,
-        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-        TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = nextOrder(), ZIndex = 2, Parent = banner,
-    })
+    -- ---------- общие хелперы MVSD ----------
+    local function getRemotes()
+        local rem = ReplicatedStorage:FindFirstChild("Remotes")
+        if not rem then return nil end
+        return {
+            folder = rem,
+            shootGun = rem:FindFirstChild("ShootGun"),
+            throwStart = rem:FindFirstChild("ThrowStart"),
+            throwHit = rem:FindFirstChild("ThrowHit"),
+        }
+    end
 
-    -- Сюда добавляются игровые секции и функции для MVSD
+    local function getToolByAnim(animName)
+        local char = player.Character
+        if char then
+            for _, c in ipairs(char:GetChildren()) do
+                if c:IsA("Tool") and c:GetAttribute("EquipAnimation") == animName then
+                    return c, true
+                end
+            end
+        end
+        local bp = player:FindFirstChildOfClass("Backpack")
+        if bp then
+            for _, c in ipairs(bp:GetChildren()) do
+                if c:IsA("Tool") and c:GetAttribute("EquipAnimation") == animName then
+                    return c, false
+                end
+            end
+        end
+        return nil, false
+    end
+
+    local function equipTool(tool)
+        if not tool then return false end
+        local char = player.Character
+        if not char then return false end
+        if tool.Parent == char then return true end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            pcall(function() hum:EquipTool(tool) end)
+            return tool.Parent == char
+        end
+        return false
+    end
+
+    local function isTeammate(plr)
+        if not plr or plr == player then return false end
+        if player.Team ~= nil and plr.Team ~= nil then
+            return plr.Team == player.Team
+        end
+        return false
+    end
+
+    local function isValidEnemy(plr)
+        if not plr or plr == player then return false end
+        if isTeammate(plr) then return false end
+        local char = plr.Character
+        if not char or not char.Parent then return false end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hum or not hrp or hum.Health <= 0 then return false end
+        local okInv, isInv = pcall(function() return CollectionService:HasTag(char, "Invulnerable") end)
+        if okInv and isInv then return false end
+        return true, char, hum, hrp
+    end
+
+    local function inMatchAllowed()
+        if not State.MvsdRequireMatch then return true end
+        local ok, v = pcall(function() return player:GetAttribute("Match") end)
+        return ok and (v ~= nil and v ~= false)
+    end
+
+    local function isVisiblePoint(originPos, targetPos, targetChar)
+        local myChar = player.Character
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignore = {}
+        if myChar then table.insert(ignore, myChar) end
+        params.FilterDescendantsInstances = ignore
+        local dir = targetPos - originPos
+        if dir.Magnitude <= 0.05 then return true end
+        local res = Workspace:Raycast(originPos, dir, params)
+        if not res then return true end
+        return res.Instance and targetChar and res.Instance:IsDescendantOf(targetChar)
+    end
+
+    local function fireGunAt(targetPart, aimPos)
+        local gun, equipped = getToolByAnim("Gun_Equip")
+        if not gun then return false end
+        if not equipped then
+            if State.MvsdSwitchWeapons or State.MvsdLoopGun or State.MvsdAutoShoot then
+                equipTool(gun)
+            else
+                return false
+            end
+        end
+        if gun.Parent ~= player.Character then return false end
+        local muzzle = gun:FindFirstChild("Muzzle", true)
+        local char = player.Character
+        local head = char and char:FindFirstChild("Head")
+        local originPos = (muzzle and muzzle:IsA("Attachment") and muzzle.WorldPosition)
+            or (muzzle and muzzle:IsA("BasePart") and muzzle.Position)
+            or (head and head.Position)
+        if not originPos then return false end
+
+        local rem = getRemotes()
+        if not rem or not rem.shootGun then return false end
+
+        local hitPos = aimPos or targetPart.Position
+        -- проигрываем звук и визуал выстрела (как в PROTO #48)
+        pcall(function()
+            local animFolder = ReplicatedStorage:FindFirstChild("Animations")
+            local shootAnim = animFolder and animFolder:FindFirstChild("Shoot")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if shootAnim and hum then
+                local track = hum:LoadAnimation(shootAnim)
+                track:Play()
+            end
+            local fireSnd = gun:FindFirstChild("Fire")
+            if fireSnd and fireSnd:IsA("Sound") then fireSnd:Play() end
+            local mods = ReplicatedStorage:FindFirstChild("Modules")
+            local brMod = mods and mods:FindFirstChild("BulletRenderer")
+            if brMod then
+                local br = require(brMod)
+                if type(br) == "function" then
+                    br(originPos, hitPos, "Default")
+                elseif type(br) == "table" and type(br.Render) == "function" then
+                    br.Render(originPos, hitPos, "Default")
+                end
+            end
+        end)
+        pcall(function()
+            rem.shootGun:FireServer(originPos, hitPos, targetPart, hitPos)
+        end)
+        return true
+    end
+
+    local function throwKnifeAt(targetPart)
+        local knife, equipped = getToolByAnim("Knife_Equip")
+        if not knife then return false end
+        if not equipped then equipTool(knife) end
+        if knife.Parent ~= player.Character then return false end
+        local char = player.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local handle = knife:FindFirstChild("RightHandle") or knife:FindFirstChild("Handle")
+        local originPos = (handle and handle:IsA("BasePart") and handle.Position) or (hrp and hrp.Position)
+        if not originPos or not targetPart then return false end
+        local rem = getRemotes()
+        if not rem then return false end
+        local dir = (targetPart.Position - originPos)
+        local unitDir = dir.Magnitude > 0.001 and dir.Unit or Vector3.new(0, 0, -1)
+        pcall(function()
+            if rem.throwStart then rem.throwStart:FireServer(originPos, unitDir) end
+        end)
+        pcall(function()
+            if rem.throwHit then rem.throwHit:FireServer(targetPart, targetPart.Position) end
+        end)
+        return true
+    end
+
+    -- ---------- каркас: верхняя полоска подвкладок в «Игра» ----------
+    local bar = new("ScrollingFrame", {
+        Size = UDim2.new(1, -8, 0, 40), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0,
+        ScrollingDirection = Enum.ScrollingDirection.X, AutomaticCanvasSize = Enum.AutomaticSize.X,
+        CanvasSize = UDim2.new(0, 0, 0, 0), Parent = GameTab,
+    })
+    new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Center, Parent = bar})
+    new("UIPadding", {PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 2), Parent = bar})
+    local barHeld = false
+    bar.InputBegan:Connect(function(i) if isPress(i) then barHeld = true; UI.dragLock = true end end)
+    connect(UserInputService.InputEnded, function(i) if barHeld and isPress(i) then barHeld = false; UI.dragLock = false end end)
+
+    local body = new("Frame", {Position = UDim2.fromOffset(0, 48), Size = UDim2.new(1, 0, 1, -48), BackgroundTransparency = 1, Parent = GameTab})
+    local subTabs = {}
+    local curSubTab = nil
+    local function selectSubTab(t)
+        curSubTab = t
+        for _, item in ipairs(subTabs) do
+            local on = (item == t)
+            tw(item.btn, 0.2, {BackgroundTransparency = on and 0.8 or 0.93})
+            tw(item.label, 0.2, {TextColor3 = on and Glass.Text or Glass.TextMute})
+            item.label.FontFace = on and F.Bold or F.Semi
+            item.page.Visible = on
+        end
+    end
+    local function addSubTab(name)
+        local w = math.max(70, (utf8.len(name) or #name) * 7.5 + 26)
+        local b, lbl = glassButton(bar, name, {Size = UDim2.fromOffset(w, 34), LayoutOrder = #subTabs + 1}, {radius = "full", transparency = 0.92, textSize = 12})
+        local page = makeScrollPage(body)
+        page.Visible = false
+        local item = {name = name, btn = b, label = lbl, page = page}
+        table.insert(subTabs, item)
+        b.MouseButton1Click:Connect(guarded(function() selectSubTab(item) end))
+        if #subTabs == 1 then selectSubTab(item) end
+        return page
+    end
+
+    local function makeBoxCard(parent, titleText)
+        local card = new("Frame", {Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nextOrder(), Parent = parent})
+        soft(card, {radius = 18, transparency = 0.95, sheen = false})
+        new("UIPadding", {PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12), PaddingLeft = UDim.new(0, 16), PaddingRight = UDim.new(0, 16), Parent = card})
+        new("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = card})
+        if titleText then
+            new("TextLabel", {
+                Text = titleText, FontFace = F.Semi, TextSize = 14, TextColor3 = Glass.Text,
+                BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), TextXAlignment = Enum.TextXAlignment.Left,
+                LayoutOrder = nextOrder(), ZIndex = 2, Parent = card,
+            })
+        end
+        return card
+    end
+
+    local function makeActionRow(parent, label, btnText, cb)
+        local f = new("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Parent = parent})
+        rowLabel(f, label, 34)
+        local b = glassButton(f, btnText, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(104, 28), ZIndex = 3},
+            {radius = "full", transparency = 0.88, textSize = 12})
+        b.MouseButton1Click:Connect(guarded(cb))
+        return b
+    end
+
+    -- создаём 6 разделов сверху
+    local pageAimbot   = addSubTab("Aimbot")
+    local pageESP      = addSubTab("ESP")
+    local pageRage     = addSubTab("Rage")
+    local pageAutoFarm = addSubTab("Auto Farm")
+    local pageHitboxes = addSubTab("Hitboxes")
+    local pagePlayer   = addSubTab("Player")
+
+    -- ===================== 1. AIMBOT =====================
+    makeSection(pageAimbot, "AIMBOT")
+    createCard(pageAimbot, {title = "Aimbot", desc = "Авто-наводка на видимых противников", key = "MvsdAimbot",
+        onToggle = function(s)
+            M.aimTarget = nil
+            if M.fovCircle then M.fovCircle.Visible = s and State.MvsdFovCheck end
+            if M.nativeStatus then M.nativeStatus.Visible = s and State.MvsdNativeUI end
+        end})
+
+    makeSection(pageAimbot, "SETTINGS")
+    do
+        local sc = makeBoxCard(pageAimbot)
+        makeToggle(sc, "Native Raycast Method", State.MvsdRaycast, function(v) State.MvsdRaycast = v end)
+        makeToggle(sc, "FOV Check", State.MvsdFovCheck, function(v)
+            State.MvsdFovCheck = v
+            if M.fovCircle then M.fovCircle.Visible = v and State.MvsdAimbot end
+        end)
+        makeToggle(sc, "Switch weapons", State.MvsdSwitchWeapons, function(v) State.MvsdSwitchWeapons = v end)
+        makeToggle(sc, "Native User Interface", State.MvsdNativeUI, function(v)
+            State.MvsdNativeUI = v
+            if M.nativeStatus then M.nativeStatus.Visible = v and State.MvsdAimbot end
+        end)
+        makeToggle(sc, "Aim Deviation", State.MvsdDeviation, function(v) State.MvsdDeviation = v end)
+    end
+
+    do
+        local sl = makeBoxCard(pageAimbot, "Параметры Aimbot")
+        makeSlider(sl, "Maximum distance", 25, 1000, State.MvsdMaxDist, function(v) State.MvsdMaxDist = math.floor(v + 0.5) end, 0)
+        makeSlider(sl, "Maximum velocity", 10, 300, State.MvsdMaxVel, function(v) State.MvsdMaxVel = math.floor(v + 0.5) end, 0)
+        makeSlider(sl, "Required Visible Parts", 1, 6, State.MvsdVisParts, function(v) State.MvsdVisParts = math.floor(v + 0.5) end, 0)
+        makeSlider(sl, "Reaction Time", 0, 0.5, State.MvsdReactTime, function(v) State.MvsdReactTime = v end, 2)
+        makeSlider(sl, "Action Time", 0, 1.5, State.MvsdActionTime, function(v) State.MvsdActionTime = v end, 2)
+        makeSlider(sl, "Equip Time", 0, 1.5, State.MvsdEquipTime, function(v) State.MvsdEquipTime = v end, 2)
+        makeSlider(sl, "Base Deviation", 0, 10, State.MvsdBaseDev, function(v) State.MvsdBaseDev = v end, 2)
+        makeSlider(sl, "Distance Factor", 0, 5, State.MvsdDistFactor, function(v) State.MvsdDistFactor = v end, 2)
+        makeSlider(sl, "Velocity Factor", 0, 5, State.MvsdVelFactor, function(v) State.MvsdVelFactor = v end, 2)
+        makeSlider(sl, "Accuracy Buildup", 0, 1, State.MvsdAccBuildup, function(v) State.MvsdAccBuildup = v end, 2)
+        makeSlider(sl, "Min Deviation", 0, 5, State.MvsdMinDev, function(v) State.MvsdMinDev = v end, 2)
+    end
+
+    -- ===================== 2. ESP (отдельный для MVSD, не трогает основной ESP!) =====================
+    local MVSD_ESP_ENEMY_FILL    = Color3.fromRGB(255, 65, 80)
+    local MVSD_ESP_ENEMY_OUTLINE = Color3.fromRGB(255, 130, 140)
+    local MVSD_ESP_TEAM_FILL     = Color3.fromRGB(55, 225, 125)
+    local MVSD_ESP_TEAM_OUTLINE  = Color3.fromRGB(130, 255, 175)
+
+    local function destroyMvsdEspFor(plr)
+        local e = M.espEntries[plr]
+        if not e then return end
+        if e.highlight then pcall(function() e.highlight:Destroy() end) end
+        if e.billboard then pcall(function() e.billboard:Destroy() end) end
+        if e.tracer then
+            pcall(function()
+                if e.tracerIsGui then e.tracer:Destroy() else e.tracer:Remove() end
+            end)
+        end
+        M.espEntries[plr] = nil
+    end
+
+    local function clearAllMvsdEsp()
+        for plr in pairs(M.espEntries) do destroyMvsdEspFor(plr) end
+        if M.tracerFallbackGui then pcall(function() M.tracerFallbackGui:Destroy() end); M.tracerFallbackGui = nil end
+    end
+
+    local function ensureMvsdTracerGui()
+        if M.tracerFallbackGui and M.tracerFallbackGui.Parent then return M.tracerFallbackGui end
+        M.tracerFallbackGui = new("ScreenGui", {
+            Name = "SeikoMvsdTracers", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 995, Parent = parentGui,
+        })
+        return M.tracerFallbackGui
+    end
+
+    local function buildMvsdEspFor(plr, char)
+        if plr == player or not char or not char.Parent then return end
+        destroyMvsdEspFor(plr)
+        local hrp = char:FindFirstChild("HumanoidRootPart") or char:WaitForChild("HumanoidRootPart", 2)
+        if not hrp or ScriptUnloaded or not State.MvsdEsp then return end
+
+        local hl = new("Highlight", {
+            Name = "MVSD_ESP_Highlight", Adornee = char, Parent = char,
+            FillColor = MVSD_ESP_ENEMY_FILL, OutlineColor = MVSD_ESP_ENEMY_OUTLINE,
+            FillTransparency = 0.68, OutlineTransparency = 0.05,
+            DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, Enabled = false,
+        })
+        local bb = new("BillboardGui", {
+            Name = "MVSD_ESP_Label", Adornee = hrp, Parent = hrp,
+            AlwaysOnTop = true, Size = UDim2.fromOffset(200, 44),
+            StudsOffset = Vector3.new(0, 3.3, 0), Enabled = false,
+        })
+        local lbl = new("TextLabel", {
+            Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+            Text = plr.DisplayName, FontFace = F.Bold, TextSize = 13,
+            TextColor3 = Glass.White, TextStrokeTransparency = 0.15, TextStrokeColor3 = Glass.Black,
+            Parent = bb,
+        })
+
+        local tr, trGui = nil, false
+        local okDraw, line = pcall(function()
+            local l = Drawing.new("Line")
+            l.Visible = false
+            l.Thickness = 1.6
+            l.Transparency = 0.85
+            return l
+        end)
+        if okDraw and line then
+            tr = line
+        else
+            trGui = true
+            local g = ensureMvsdTracerGui()
+            tr = new("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, BackgroundColor3 = MVSD_ESP_ENEMY_OUTLINE,
+                BackgroundTransparency = 0.15, Visible = false, Parent = g,
+            })
+        end
+
+        M.espEntries[plr] = {
+            character = char, hrp = hrp, highlight = hl, billboard = bb, label = lbl,
+            tracer = tr, tracerIsGui = trGui,
+        }
+    end
+
+    local function hookMvsdEspPlayer(plr)
+        if plr == player then return end
+        if plr.Character and State.MvsdEsp then
+            task.spawn(buildMvsdEspFor, plr, plr.Character)
+        end
+        connect(plr.CharacterAdded, function(c)
+            if State.MvsdEsp and not ScriptUnloaded then
+                task.delay(0.15, function() if State.MvsdEsp and not ScriptUnloaded then buildMvsdEspFor(plr, c) end end)
+            end
+        end)
+        connect(plr.CharacterRemoving, function() destroyMvsdEspFor(plr) end)
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do hookMvsdEspPlayer(plr) end
+    connect(Players.PlayerAdded, hookMvsdEspPlayer)
+    connect(Players.PlayerRemoving, function(plr) destroyMvsdEspFor(plr) end)
+
+    makeSection(pageESP, "ESP")
+    createCard(pageESP, {title = "ESP", desc = "Подсветка и ники игроков MVSD", key = "MvsdEsp",
+        onToggle = function(s)
+            if s then
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    if plr ~= player and plr.Character then task.spawn(buildMvsdEspFor, plr, plr.Character) end
+                end
+            else
+                clearAllMvsdEsp()
+            end
+        end})
+
+    makeSection(pageESP, "SETTINGS")
+    do
+        local ec = makeBoxCard(pageESP)
+        makeToggle(ec, "Display Team", State.MvsdEspTeam, function(v) State.MvsdEspTeam = v end)
+        makeToggle(ec, "Tracers", State.MvsdEspTracers, function(v) State.MvsdEspTracers = v end)
+    end
+
+    -- ===================== 3. RAGE =====================
+    local function gunKillAllOnce()
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local ok, _, _, hrp = isValidEnemy(plr)
+            if ok and hrp then
+                fireGunAt(hrp, hrp.Position)
+            end
+        end
+    end
+    local function knifeKillAllOnce()
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local ok, _, _, hrp = isValidEnemy(plr)
+            if ok and hrp then
+                throwKnifeAt(hrp)
+            end
+        end
+    end
+
+    local swLoopKnife, swLoopGun
+    makeSection(pageRage, "KILL ALL")
+    do
+        local kc = makeBoxCard(pageRage)
+        makeActionRow(kc, "[Knife] Kill All", "Выполнить", knifeKillAllOnce)
+        makeActionRow(kc, "[Gun] Kill All", "Выполнить", gunKillAllOnce)
+    end
+
+    makeSection(pageRage, "LOOP KILL ALL")
+    do
+        local lc = makeBoxCard(pageRage)
+        swLoopKnife = makeToggle(lc, "[Knife] Loop Kill All", State.MvsdLoopKnife, function(v)
+            State.MvsdLoopKnife = v
+            if v and State.MvsdLoopGun then
+                State.MvsdLoopGun = false
+                if swLoopGun then swLoopGun.set(false, true) end
+            end
+        end)
+        swLoopGun = makeToggle(lc, "[Gun] Loop Kill All", State.MvsdLoopGun, function(v)
+            State.MvsdLoopGun = v
+            if v and State.MvsdLoopKnife then
+                State.MvsdLoopKnife = false
+                if swLoopKnife then swLoopKnife.set(false, true) end
+            end
+        end)
+    end
+
+    makeSection(pageRage, "MISC")
+    do
+        local mc = makeBoxCard(pageRage)
+        makeToggle(mc, "Auto Shoot", State.MvsdAutoShoot, function(v) State.MvsdAutoShoot = v end)
+        makeSlider(mc, "Auto Shoot Delay", 0.02, 1.0, State.MvsdShootDelay, function(v) State.MvsdShootDelay = v end, 2)
+    end
+
+    -- ===================== 4. AUTO FARM =====================
+    makeSection(pageAutoFarm, "AUTO FARM")
+    createCard(pageAutoFarm, {title = "Auto Farm Duels", desc = "Авто-вход на свободный DuelPad в лобби + авто-бой", key = "MvsdAutoFarm",
+        onToggle = function(s)
+            if s then
+                if not State.MvsdLoopKnife and swLoopKnife then
+                    State.MvsdLoopKnife = true
+                    swLoopKnife.set(true, true)
+                end
+            else
+                if State.MvsdLoopKnife and swLoopKnife then
+                    State.MvsdLoopKnife = false
+                    swLoopKnife.set(false, true)
+                end
+            end
+        end})
+
+    -- ===================== 5. HITBOXES =====================
+    local function restoreAllHitboxes()
+        for plr, orig in pairs(M.hitboxOrig) do
+            local hrp = orig.part
+            if hrp and hrp.Parent then
+                pcall(function()
+                    hrp.Size = orig.Size
+                    hrp.Transparency = orig.Transparency
+                    hrp.Color = orig.Color
+                    hrp.CanCollide = orig.CanCollide
+                end)
+            end
+            M.hitboxOrig[plr] = nil
+        end
+    end
+
+    local function applyHitboxes()
+        if not State.MvsdHitbox then restoreAllHitboxes(); return end
+        local sz = Vector3.new(State.MvsdHitboxSize, State.MvsdHitboxSize, State.MvsdHitboxSize)
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= player then
+                local char = plr.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hrp and not isTeammate(plr) then
+                    if not M.hitboxOrig[plr] or M.hitboxOrig[plr].part ~= hrp then
+                        M.hitboxOrig[plr] = {
+                            part = hrp, Size = hrp.Size, Transparency = hrp.Transparency,
+                            Color = hrp.Color, CanCollide = hrp.CanCollide,
+                        }
+                    end
+                    hrp.Size = sz
+                    hrp.CanCollide = false
+                    hrp.Color = M.hitboxColor
+                    hrp.Transparency = State.MvsdShowHitbox and State.MvsdHitboxTrans or 1
+                elseif M.hitboxOrig[plr] then
+                    local orig = M.hitboxOrig[plr]
+                    if orig.part and orig.part.Parent then
+                        pcall(function()
+                            orig.part.Size = orig.Size
+                            orig.part.Transparency = orig.Transparency
+                            orig.part.Color = orig.Color
+                            orig.part.CanCollide = orig.CanCollide
+                        end)
+                    end
+                    M.hitboxOrig[plr] = nil
+                end
+            end
+        end
+    end
+
+    makeSection(pageHitboxes, "HITBOX")
+    createCard(pageHitboxes, {title = "Enable Hitbox", desc = "Увеличивает хитбоксы врагов", key = "MvsdHitbox",
+        onToggle = function(s) if s then applyHitboxes() else restoreAllHitboxes() end end})
+
+    makeSection(pageHitboxes, "SETTINGS")
+    do
+        local hc = makeBoxCard(pageHitboxes)
+        makeToggle(hc, "Show hitboxes", State.MvsdShowHitbox, function(v) State.MvsdShowHitbox = v; applyHitboxes() end)
+        makeSlider(hc, "Hitbox Size", 2, 50, State.MvsdHitboxSize, function(v) State.MvsdHitboxSize = math.floor(v + 0.5); applyHitboxes() end, 0)
+        makeSlider(hc, "Hitbox Transparency", 0, 1, State.MvsdHitboxTrans, function(v) State.MvsdHitboxTrans = v; applyHitboxes() end, 2)
+
+        -- Палитра цвета Hitbox Color (как в основном ESP)
+        local hbHue, hbSat, hbVal = M.hitboxColor:ToHSV()
+        local head = new("Frame", {Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, LayoutOrder = nextOrder(), ZIndex = 2, Parent = hc})
+        new("TextLabel", {Text = "Hitbox Color", FontFace = F.Semi, TextSize = 14, TextColor3 = Glass.Text, BackgroundTransparency = 1, Size = UDim2.new(1, -40, 1, 0), TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2, Parent = head})
+        local hbDot = new("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(22, 22), ZIndex = 2, Parent = head})
+        liquid(hbDot, {radius = "full", tint = M.hitboxColor, transparency = 0.1, sheen = false, lens = false, glint = false})
+
+        local pick = new("Frame", {Size = UDim2.new(1, 0, 0, 96), BackgroundColor3 = Glass.White, BorderSizePixel = 0, LayoutOrder = nextOrder(), ZIndex = 2, Parent = hc})
+        corner(pick, 12)
+        local hueKeys = {}
+        for i = 0, 6 do hueKeys[#hueKeys + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV((i / 6) % 1, 1, 1)) end
+        new("UIGradient", {Color = ColorSequence.new(hueKeys), Parent = pick})
+        local whiteOv = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Glass.White, BorderSizePixel = 0, ZIndex = 3, Parent = pick})
+        corner(whiteOv, 12)
+        new("UIGradient", {Rotation = 90, Transparency = NumberSequence.new(0, 1), Parent = whiteOv})
+        local darkOv = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Glass.Black, BackgroundTransparency = hbVal, BorderSizePixel = 0, ZIndex = 4, Parent = pick})
+        corner(darkOv, 12)
+        local cursor = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(18, 18), Position = UDim2.fromScale(hbHue, hbSat), ZIndex = 6, Parent = pick})
+        liquid(cursor, {radius = "full", transparency = 0.75, sheen = false, glint = false, stroke = 2.5})
+        local pickHit = new("TextButton", {Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 7, Parent = pick})
+
+        local function syncHitboxColor()
+            M.hitboxColor = Color3.fromHSV(hbHue, hbSat, hbVal)
+            hbDot.BackgroundColor3 = M.hitboxColor
+            applyHitboxes()
+        end
+        local draggingHB = false
+        local function fromHBPos(p)
+            local ap, as = pick.AbsolutePosition, pick.AbsoluteSize
+            hbHue = math.clamp((p.X - ap.X) / math.max(as.X, 1), 0, 0.999)
+            hbSat = math.clamp((p.Y - ap.Y) / math.max(as.Y, 1), 0, 1)
+            cursor.Position = UDim2.fromScale(hbHue, hbSat)
+            syncHitboxColor()
+        end
+        pickHit.InputBegan:Connect(function(i)
+            if isPress(i) then draggingHB = true; UI.dragLock = true; tw(cursor, 0.2, {Size = UDim2.fromOffset(24, 24)}); fromHBPos(pointerPos(i)) end
+        end)
+        connect(UserInputService.InputChanged, function(i) if draggingHB and isMove(i) then fromHBPos(pointerPos(i)) end end)
+        connect(UserInputService.InputEnded, function(i)
+            if draggingHB and isPress(i) then draggingHB = false; UI.dragLock = false; tw(cursor, 0.25, {Size = UDim2.fromOffset(18, 18)}, Enum.EasingStyle.Back) end
+        end)
+
+        makeSlider(hc, "Яркость цвета Hitbox", 0.2, 1, hbVal, function(v)
+            hbVal = v; darkOv.BackgroundTransparency = v; syncHitboxColor()
+        end, 2)
+
+        local sw = new("Frame", {Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, LayoutOrder = nextOrder(), ZIndex = 2, Parent = hc})
+        new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 7), VerticalAlignment = Enum.VerticalAlignment.Center, Parent = sw})
+        for _, col in ipairs({
+            Color3.fromRGB(255, 45, 55), Color3.fromRGB(255, 105, 180), Color3.fromRGB(255, 159, 10),
+            Color3.fromRGB(255, 214, 10), Color3.fromRGB(48, 209, 88), Color3.fromRGB(100, 210, 255),
+            Color3.fromRGB(10, 132, 255), Color3.fromRGB(191, 90, 242),
+        }) do
+            local b = new("TextButton", {Text = "", Size = UDim2.fromOffset(24, 24), AutoButtonColor = false, ZIndex = 3, Parent = sw})
+            liquid(b, {radius = "full", tint = col, transparency = 0.15, lens = false, glint = false, sheenAmount = 0.3})
+            b.MouseButton1Click:Connect(guarded(function()
+                hbHue, hbSat, hbVal = col:ToHSV()
+                cursor.Position = UDim2.fromScale(hbHue, hbSat)
+                darkOv.BackgroundTransparency = hbVal
+                syncHitboxColor()
+            end))
+        end
+    end
+
+    -- ===================== 6. PLAYER =====================
+    local function applyToolCooldowns()
+        if not State.MvsdCooldown then return end
+        local containers = {}
+        local bp = player:FindFirstChildOfClass("Backpack")
+        if bp then table.insert(containers, bp) end
+        if player.Character then table.insert(containers, player.Character) end
+        for _, cont in ipairs(containers) do
+            for _, t in ipairs(cont:GetChildren()) do
+                if t:IsA("Tool") and t:GetAttribute("Cooldown") ~= nil then
+                    pcall(function() t:SetAttribute("Cooldown", State.MvsdCooldownVal) end)
+                end
+            end
+        end
+    end
+
+    local function applySpin(on)
+        local char = player.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+        for _, c in ipairs(hrp:GetChildren()) do
+            if c.Name == "Spinning" or c:IsA("BodyAngularVelocity") then c:Destroy() end
+        end
+        if on and inMatchAllowed() then
+            new("BodyAngularVelocity", {
+                Name = "Spinning", Parent = hrp,
+                MaxTorque = Vector3.new(0, math.huge, 0),
+                AngularVelocity = Vector3.new(0, State.MvsdSpinSpeed / 10, 0),
+            })
+        end
+    end
+
+    local function scanEmotes()
+        table.clear(M.emotes)
+        table.clear(M.emoteNames)
+        table.insert(M.emoteNames, "--")
+        M.selectedEmote = "--"
+        local seen = {}
+        local function addAnim(anim)
+            local id = anim.AnimationId
+            if id and id ~= "" and not seen[anim.Name .. id] then
+                seen[anim.Name .. id] = true
+                table.insert(M.emoteNames, anim.Name)
+                M.emotes[anim.Name] = anim
+            end
+        end
+        local animFolder = ReplicatedStorage:FindFirstChild("Animations")
+        if animFolder then
+            for _, d in ipairs(animFolder:GetDescendants()) do
+                if d:IsA("Animation") then addAnim(d) end
+            end
+        end
+        for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+            if d:IsA("Animation") then addAnim(d) end
+        end
+    end
+    scanEmotes()
+
+    local function toggleSelectedEmote()
+        if M.emoteTrack then
+            pcall(function() M.emoteTrack:Stop() end)
+            M.emoteTrack = nil
+            return
+        end
+        if not M.selectedEmote or M.selectedEmote == "--" then return end
+        local anim = M.emotes[M.selectedEmote]
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if anim and hum then
+            local animator = hum:FindFirstChildOfClass("Animator") or hum
+            local ok, tr = pcall(function() return animator:LoadAnimation(anim) end)
+            if ok and tr then
+                M.emoteTrack = tr
+                tr:Play()
+            end
+        end
+    end
+
+    makeSection(pagePlayer, "COOLDOWN")
+    do
+        local cc = makeBoxCard(pagePlayer)
+        makeToggle(cc, "Set Cooldown", State.MvsdCooldown, function(v)
+            State.MvsdCooldown = v
+            if v then applyToolCooldowns() end
+        end)
+        makeSlider(cc, "Cooldown Value", 0, 5, State.MvsdCooldownVal, function(v)
+            State.MvsdCooldownVal = v
+            applyToolCooldowns()
+        end, 2)
+    end
+
+    makeSection(pagePlayer, "SPIN")
+    do
+        local sc = makeBoxCard(pagePlayer)
+        makeToggle(sc, "Spin", State.MvsdSpin, function(v)
+            State.MvsdSpin = v
+            applySpin(v)
+        end)
+        makeSlider(sc, "Spin Speed", 10, 500, State.MvsdSpinSpeed, function(v)
+            State.MvsdSpinSpeed = math.floor(v + 0.5)
+            local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+            local bav = hrp and hrp:FindFirstChild("Spinning")
+            if bav and bav:IsA("BodyAngularVelocity") then
+                bav.AngularVelocity = Vector3.new(0, State.MvsdSpinSpeed / 10, 0)
+            end
+        end, 0)
+    end
+
+    makeSection(pagePlayer, "LOCAL PLAYER")
+    do
+        local lc = makeBoxCard(pagePlayer)
+        makeToggle(lc, "Set Speed", State.MvsdSpeed, function(v)
+            State.MvsdSpeed = v
+            if not v then
+                local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+                if hum then hum.WalkSpeed = 16 end
+            end
+        end)
+        makeSlider(lc, "Speed Value", 16, 150, State.MvsdSpeedVal, function(v) State.MvsdSpeedVal = math.floor(v + 0.5) end, 0)
+        makeSegmented(lc, "Speed Mode", {"Normal", "CFrame"}, State.MvsdSpeedMode, function(opt) State.MvsdSpeedMode = opt end)
+        makeToggle(lc, "Set Jump Power", State.MvsdJump, function(v)
+            State.MvsdJump = v
+            if not v then
+                local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+                if hum then hum.JumpPower = 50 end
+            end
+        end)
+        makeSlider(lc, "Jump Power Value", 20, 200, State.MvsdJumpVal, function(v) State.MvsdJumpVal = math.floor(v + 0.5) end, 0)
+    end
+
+    makeSection(pagePlayer, "EMOTE")
+    do
+        local ec = makeBoxCard(pagePlayer)
+        local emCyc = makeCycler(ec, "Emote Selector", M.emoteNames, M.emoteNames[1], function(opt) M.selectedEmote = opt end)
+        makeActionRow(ec, "Список эмоций", "Обновить", function()
+            scanEmotes()
+            if #M.emoteNames > 1 then emCyc.set(2, true); emCyc.set(1, true) end
+            notify("MVSD", "Найдено эмоций: " .. math.max(#M.emoteNames - 1, 0))
+        end)
+        local keyRow = new("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = nextOrder(), Parent = ec})
+        rowLabel(keyRow, "Start Emote", 34)
+        local kbBtn, kbLbl = glassButton(keyRow, M.emoteKey.Name, {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(74, 28), ZIndex = 3},
+            {radius = "full", transparency = 0.88, textSize = 12})
+        kbBtn.MouseButton1Click:Connect(guarded(function()
+            M.capturingEmoteKey = true
+            kbLbl.Text = "…"
+        end))
+        connect(UserInputService.InputBegan, function(inp, gp)
+            if ScriptUnloaded then return end
+            if M.capturingEmoteKey and inp.UserInputType == Enum.UserInputType.Keyboard then
+                M.capturingEmoteKey = false
+                if inp.KeyCode ~= Enum.KeyCode.Unknown then M.emoteKey = inp.KeyCode end
+                kbLbl.Text = M.emoteKey.Name
+                return
+            end
+            if not gp and inp.KeyCode == M.emoteKey then
+                toggleSelectedEmote()
+            end
+        end)
+    end
+
+    makeSection(pagePlayer, "MISC")
+    do
+        local mc = makeBoxCard(pagePlayer)
+        makeSlider(mc, "Fov", 50, 120, State.MvsdFov, function(v)
+            State.MvsdFov = math.floor(v + 0.5)
+            if camera then camera.FieldOfView = State.MvsdFov end
+        end, 0)
+        makeToggle(mc, "Bunny Hop", State.MvsdBhop, function(v) State.MvsdBhop = v end)
+        makeToggle(mc, "Anti Stun", State.MvsdAntiStun, function(v) State.MvsdAntiStun = v end)
+        makeToggle(mc, "Require Match (только в матче)", State.MvsdRequireMatch, function(v) State.MvsdRequireMatch = v end)
+    end
+
+    -- ---------- FOV круг и Native UI индикатор для Aimbot ----------
+    local mvsdHudGui = new("ScreenGui", {
+        Name = "SeikoMvsdAimHUD", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 994, Parent = parentGui,
+    })
+    local fovFrame = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(260, 260),
+        BackgroundTransparency = 1, Visible = false, Parent = mvsdHudGui,
+    })
+    corner(fovFrame, "full")
+    new("UIStroke", {Color = Color3.fromRGB(255, 165, 65), Thickness = 1.4, Transparency = 0.25, Parent = fovFrame})
+    M.fovCircle = fovFrame
+
+    local nativeLbl = new("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.5, 145), Size = UDim2.fromOffset(240, 22),
+        BackgroundTransparency = 1, Text = "Aimbot: ожидание цели", FontFace = F.Semi, TextSize = 12,
+        TextColor3 = Color3.fromRGB(255, 195, 120), TextStrokeTransparency = 0.2, TextStrokeColor3 = Glass.Black,
+        Visible = false, Parent = mvsdHudGui,
+    })
+    M.nativeStatus = nativeLbl
+
+    -- ---------- главный цикл MVSD ----------
+    local BODY_CHECK_PARTS = {"Head", "UpperTorso", "LowerTorso", "Torso", "HumanoidRootPart", "Left Arm", "Right Arm", "LeftUpperArm", "RightUpperArm"}
+
+    local function pickAimbotTarget()
+        local myChar = player.Character
+        local myHead = myChar and myChar:FindFirstChild("Head")
+        local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        if not myChar or not myHrp or not camera then return nil end
+
+        local origin = (State.MvsdRaycast and camera.CFrame.Position) or (myHead and myHead.Position) or myHrp.Position
+        local vp = camera.ViewportSize
+        local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+        local bestPlr, bestPart, bestScore, bestDist = nil, nil, math.huge, 0
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local ok, char, _, hrp = isValidEnemy(plr)
+            if ok and char and hrp then
+                local dist = (hrp.Position - myHrp.Position).Magnitude
+                local vel = hrp.AssemblyLinearVelocity.Magnitude
+                if dist <= State.MvsdMaxDist and vel <= State.MvsdMaxVel then
+                    local sp, onScreen = camera:WorldToViewportPoint(hrp.Position)
+                    local fovDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                    if (not State.MvsdFovCheck) or (onScreen and fovDist <= 130) then
+                        local visCount, prefPart = 0, nil
+                        for _, pname in ipairs(BODY_CHECK_PARTS) do
+                            local part = char:FindFirstChild(pname)
+                            if part and part:IsA("BasePart") and isVisiblePoint(origin, part.Position, char) then
+                                visCount += 1
+                                if not prefPart or pname == "Head" then prefPart = part end
+                            end
+                        end
+                        if visCount >= State.MvsdVisParts and prefPart then
+                            local score = State.MvsdFovCheck and fovDist or dist
+                            if score < bestScore then
+                                bestScore, bestPlr, bestPart, bestDist = score, plr, prefPart, dist
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return bestPlr, bestPart, bestDist
+    end
+
+    local aimMouseDown = false
+    connect(UserInputService.InputBegan, function(i, gp)
+        if not gp and i.UserInputType == Enum.UserInputType.MouseButton1 then aimMouseDown = true end
+    end)
+    connect(UserInputService.InputEnded, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then aimMouseDown = false end
+    end)
+
+    connect(RunService.RenderStepped, function(dt)
+        if ScriptUnloaded then return end
+
+        -- 1. MVSD ESP (Highlight + Billboard + Tracers)
+        if State.MvsdEsp and camera then
+            local myHrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+            local vp = camera.ViewportSize
+            local fromPt = Vector2.new(vp.X * 0.5, vp.Y)
+            for plr, e in pairs(M.espEntries) do
+                local char = plr.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local team = isTeammate(plr)
+                local show = char and hrp and hum and hum.Health > 0 and (State.MvsdEspTeam or not team)
+                if show then
+                    local fillCol = team and MVSD_ESP_TEAM_FILL or MVSD_ESP_ENEMY_FILL
+                    local outCol  = team and MVSD_ESP_TEAM_OUTLINE or MVSD_ESP_ENEMY_OUTLINE
+                    e.highlight.FillColor = fillCol
+                    e.highlight.OutlineColor = outCol
+                    e.highlight.Enabled = true
+                    local d = myHrp and math.floor((myHrp.Position - hrp.Position).Magnitude + 0.5) or 0
+                    e.label.Text = string.format("%s  [%dm]", plr.DisplayName, d)
+                    e.label.TextColor3 = outCol
+                    e.billboard.Enabled = true
+                    if State.MvsdEspTracers then
+                        local sp, on = camera:WorldToViewportPoint(hrp.Position)
+                        if on and sp.Z > 0 and d <= 300 then
+                            local toPt = Vector2.new(sp.X, sp.Y)
+                            if e.tracerIsGui then
+                                local diff = toPt - fromPt
+                                e.tracer.Position = UDim2.fromOffset((fromPt.X + toPt.X) * 0.5, (fromPt.Y + toPt.Y) * 0.5)
+                                e.tracer.Size = UDim2.fromOffset(diff.Magnitude, 1.5)
+                                e.tracer.Rotation = math.deg(math.atan2(diff.Y, diff.X))
+                                e.tracer.BackgroundColor3 = outCol
+                                e.tracer.Visible = true
+                            else
+                                e.tracer.From = fromPt
+                                e.tracer.To = toPt
+                                e.tracer.Color = outCol
+                                e.tracer.Visible = true
+                            end
+                        else
+                            e.tracer.Visible = false
+                        end
+                    else
+                        e.tracer.Visible = false
+                    end
+                else
+                    e.highlight.Enabled = false
+                    e.billboard.Enabled = false
+                    e.tracer.Visible = false
+                end
+            end
+        end
+
+        -- 2. Local Player mods (Speed / Jump / Bhop / AntiStun / FOV)
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if inMatchAllowed() and char and hum and hrp then
+            if State.MvsdSpeed then
+                if State.MvsdSpeedMode == "Normal" then
+                    hum.WalkSpeed = State.MvsdSpeedVal
+                elseif hum.MoveDirection.Magnitude > 0 then
+                    hrp.CFrame = hrp.CFrame + hum.MoveDirection * (State.MvsdSpeedVal / 50) * math.min(dt * 60, 2)
+                end
+            end
+            if State.MvsdJump then
+                hum.UseJumpPower = true
+                hum.JumpPower = State.MvsdJumpVal
+            end
+            if State.MvsdBhop and hum.MoveDirection.Magnitude > 0 and hum.FloorMaterial ~= Enum.Material.Air then
+                hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+            if State.MvsdAntiStun then
+                for _, p in ipairs(char:GetChildren()) do
+                    if p:IsA("BasePart") and p.Anchored then p.Anchored = false end
+                end
+            end
+        end
+
+        -- 3. Aimbot + Auto Shoot + Loop Kill All
+        if State.MvsdAimbot then
+            local now = os.clock()
+            local tPlr, tPart, tDist = pickAimbotTarget()
+            if tPlr ~= M.aimTarget then
+                M.aimTarget = tPlr
+                M.aimStartTime = now
+                M.accuracyTimer = 0
+            elseif tPlr then
+                M.accuracyTimer += dt
+            end
+            if M.nativeStatus then
+                M.nativeStatus.Visible = State.MvsdNativeUI
+                M.nativeStatus.Text = tPlr and ("Aimbot: " .. tPlr.DisplayName .. " [" .. math.floor(tDist) .. "m]") or "Aimbot: ожидание цели"
+            end
+            if tPlr and tPart and camera then
+                local aimPos = tPart.Position
+                if State.MvsdDeviation then
+                    local vel = (tPlr.Character and tPlr.Character:FindFirstChild("HumanoidRootPart") and tPlr.Character.HumanoidRootPart.AssemblyLinearVelocity.Magnitude) or 0
+                    local spread = State.MvsdBaseDev + (tDist / 100) * State.MvsdDistFactor + (vel / 40) * State.MvsdVelFactor
+                    spread = math.max(State.MvsdMinDev, spread - M.accuracyTimer * State.MvsdAccBuildup * 5)
+                    local j = spread * 0.12
+                    aimPos = aimPos + Vector3.new((math.random() - 0.5) * j, (math.random() - 0.5) * j, (math.random() - 0.5) * j)
+                end
+                if State.MvsdSwitchWeapons and (now - M.lastEquipCheck) >= State.MvsdEquipTime then
+                    M.lastEquipCheck = now
+                    local g, eq = getToolByAnim("Gun_Equip")
+                    if g and not eq then equipTool(g) end
+                end
+                local ready = (now - M.aimStartTime) >= State.MvsdReactTime and (now - M.lastShot) >= State.MvsdActionTime
+                if ready then
+                    local gun, eq = getToolByAnim("Gun_Equip")
+                    if gun and (eq or State.MvsdSwitchWeapons) then
+                        if aimMouseDown or State.MvsdAutoShoot then
+                            M.lastShot = now
+                            camera.CFrame = CFrame.lookAt(camera.CFrame.Position, aimPos)
+                            fireGunAt(tPart, aimPos)
+                        end
+                    end
+                end
+            end
+        end
+
+        if State.MvsdAutoShoot and not isOpen then
+            local now = os.clock()
+            if (now - M.lastAutoShoot) >= State.MvsdShootDelay then
+                local gun, eq = getToolByAnim("Gun_Equip")
+                if gun and eq then
+                    local origin = camera and camera.CFrame.Position
+                    local myHrp = hrp
+                    if origin and myHrp then
+                        local bestP, bestD = nil, math.huge
+                        for _, plr in ipairs(Players:GetPlayers()) do
+                            local ok, tChar, _, tHrp = isValidEnemy(plr)
+                            if ok and tChar and tHrp then
+                                local d = (tHrp.Position - myHrp.Position).Magnitude
+                                local tHead = tChar:FindFirstChild("Head") or tHrp
+                                if d < bestD and isVisiblePoint(origin, tHead.Position, tChar) then
+                                    bestD, bestP = d, tHead
+                                end
+                            end
+                        end
+                        if bestP then
+                            M.lastAutoShoot = now
+                            fireGunAt(bestP, bestP.Position)
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    -- фоновые циклы: Hitboxes, Loop Kill All, Cooldown, Auto Farm Duels
+    task.spawn(function()
+        while not ScriptUnloaded do
+            if State.MvsdHitbox then pcall(applyHitboxes) end
+            if State.MvsdCooldown then pcall(applyToolCooldowns) end
+            if State.MvsdLoopGun then pcall(gunKillAllOnce) end
+            if State.MvsdLoopKnife then pcall(knifeKillAllOnce) end
+            task.wait(0.15)
+        end
+    end)
+
+    task.spawn(function()
+        while not ScriptUnloaded do
+            if State.MvsdAutoFarm and not player:GetAttribute("Match") then
+                local char = player.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local lobby = Workspace:FindFirstChild("Lobby")
+                if hrp and lobby then
+                    local targetPad = nil
+                    for _, d in ipairs(lobby:GetDescendants()) do
+                        if d:IsA("BasePart") and d.Name == "Pad" and d.Parent and (d.Parent.Name:find("Duel") or (d.Parent.Parent and d.Parent.Parent.Name:find("Duel"))) then
+                            targetPad = d
+                            break
+                        end
+                    end
+                    if targetPad then
+                        hrp.CFrame = targetPad.CFrame + Vector3.new(0, 3, 0)
+                    end
+                end
+            end
+            task.wait(1.0)
+        end
+    end)
+
+    connect(player.CharacterAdded, function()
+        task.delay(0.45, function()
+            if ScriptUnloaded then return end
+            if State.MvsdSpin then applySpin(true) end
+            if State.MvsdCooldown then applyToolCooldowns() end
+        end)
+    end)
+
+    MvsdCleanup = function()
+        State.MvsdEsp = false
+        State.MvsdHitbox = false
+        State.MvsdLoopKnife = false
+        State.MvsdLoopGun = false
+        State.MvsdAutoShoot = false
+        State.MvsdAimbot = false
+        State.MvsdSpin = false
+        State.MvsdAutoFarm = false
+        pcall(clearAllMvsdEsp)
+        pcall(restoreAllHitboxes)
+        pcall(function() applySpin(false) end)
+        pcall(function() if M.emoteTrack then M.emoteTrack:Stop() end end)
+        pcall(function() if mvsdHudGui then mvsdHudGui:Destroy() end end)
+        local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+        if hum then pcall(function() hum.WalkSpeed = 16; hum.JumpPower = 50 end) end
+        if camera then pcall(function() camera.FieldOfView = 70 end) end
+    end
 end
 
 switchTab("Game")
@@ -7889,6 +8942,7 @@ local function Unload()
     pcall(Features.stopStrafe)
     pcall(Features.stopFly)
     pcall(Features.applyCoreHud, false)
+    if MvsdCleanup then pcall(MvsdCleanup) end
 
     ScriptUnloaded = true
     for k in pairs(State.Cos) do State.Cos[k] = nil end
